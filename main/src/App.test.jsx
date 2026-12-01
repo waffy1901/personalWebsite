@@ -19,6 +19,7 @@ import { caseStudies } from "./data/caseStudies.js"
 import { recentCaseStudies } from "./data/recentCaseStudies.js"
 import { currentRoleCaseStudyLinks, legacyDeploymentRecoverySeo } from "./data/caseStudySeo.js"
 import { projects } from "./data/projects.js"
+import { projectTechnicalNotes } from "./data/projectTechnicalNotes.js"
 import { hackathonPrototype } from "./data/hackathonPrototype.js"
 import { currentRoleEvidence, currentRoleHighlights, experiencePage, workExperiences } from "./data/experience.js"
 import { currentRoleSummary } from "./data/currentRoleHighlights.js"
@@ -1121,6 +1122,13 @@ describe("App routes", () => {
       expect(within(card).getByText(project.summary)).toBeVisible()
       expect(within(card).getByText(project.outcome)).toBeVisible()
       expect(within(card).getByRole("link", { name: "Source Code" })).toHaveAttribute("href", project.github)
+      const dashboardLink = within(card).queryByRole("link", { name: "Live dashboard" })
+      if (project.liveUrl) {
+        expect(dashboardLink).toHaveAttribute("href", project.liveUrl)
+        expect(dashboardLink).toHaveAttribute("target", "_blank")
+      } else {
+        expect(dashboardLink).not.toBeInTheDocument()
+      }
       expect(within(card).getByRole("button", { name: `View details for ${project.title}` })).toHaveAttribute("aria-expanded", "false")
       expect(within(card).queryByRole("region")).not.toBeInTheDocument()
     }
@@ -1214,7 +1222,7 @@ describe("App routes", () => {
 
   it.each(projects.filter((project) => project.github))(
     "opens only $title from its project fragment",
-    async ({ id, title }) => {
+    async ({ id, title, liveUrl }) => {
       vi.stubEnv("VITE_GA_MEASUREMENT_ID", "G-TEST123")
       renderBrowserRoute(`/projects/#${id}`)
 
@@ -1223,6 +1231,10 @@ describe("App routes", () => {
       expect(screen.getAllByRole("button", { name: /^Back to summary for / })).toHaveLength(1)
       const heading = within(details).getByRole("heading", { name: `${title} details` })
       await waitFor(() => expect(heading).toHaveFocus())
+      expect(await within(details).findByText(projectTechnicalNotes[id][0])).toBeVisible()
+      if (liveUrl) {
+        expect(within(details).getByRole("link", { name: "Live dashboard" })).toHaveAttribute("href", liveUrl)
+      }
       expect(getAnalyticsEvents("project_details_open")).toHaveLength(0)
       expect(getAnalyticsEvents("page_view")).toHaveLength(1)
     }
@@ -1232,7 +1244,7 @@ describe("App routes", () => {
     renderRoute(`/projects/#${fragment}`)
     await screen.findByRole("heading", { name: /practical builds for real workflows/i })
     expect(screen.queryByRole("button", { name: /^Back to summary for / })).not.toBeInTheDocument()
-    expect(screen.getAllByRole("button", { name: /^View details for / })).toHaveLength(3)
+    expect(screen.getAllByRole("button", { name: /^View details for / })).toHaveLength(projects.filter((project) => project.github).length)
     expect(screen.getByText("Delivery flow, ownership, and limitations").closest("details")).not.toHaveAttribute("open")
   })
 
@@ -1254,7 +1266,7 @@ describe("App routes", () => {
 
     const details = await screen.findByRole("region", { name: "Job Search Aid details" })
     const heading = within(details).getByRole("heading", { name: "Job Search Aid details" })
-    const notes = within(details).getByRole("group", { name: "Job Search Aid technical details" })
+    const notes = await within(details).findByRole("group", { name: "Job Search Aid technical details" })
     const back = within(details).getByRole("button", { name: "Back to summary for Job Search Aid" })
     const copy = within(details).getByRole("button", { name: "Copy link to Job Search Aid" })
     await waitFor(() => expect(heading).toHaveFocus())
@@ -1347,7 +1359,7 @@ describe("App routes", () => {
     expect(screen.queryByText(/details available/i)).not.toBeInTheDocument()
     expect(
       screen.getAllByRole("button", { name: /view details/i })
-    ).toHaveLength(3)
+    ).toHaveLength(projects.filter((project) => project.github).length)
     const cdcCard = screen.getByRole("article", { name: "CDC Data Reconciliation project" })
     expect(cdcCard.querySelector('button[aria-label^="Back to summary for "]')).toHaveAttribute("tabindex", "-1")
 
@@ -1893,6 +1905,13 @@ describe("App routes", () => {
     expect(portfolioJson.projects.map((project) => project.summary)).toEqual(
       projects.map((project) => project.summary)
     )
+    for (const { id, path, liveUrl } of projects.filter((project) => project.liveUrl)) {
+      expect(portfolioJson.projects.find((project) => project.id === id)).toMatchObject({
+        url: `https://waffy.dev${path}`,
+        liveUrl,
+      })
+      expect(aiSummary).toContain(liveUrl)
+    }
 
     for (const caseStudy of caseStudies) {
       const caseStudyUrl = `https://waffy.dev/case-studies/${caseStudy.slug}/`

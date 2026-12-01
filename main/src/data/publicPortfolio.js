@@ -159,6 +159,7 @@ export const publicPortfolio = {
     "Python data workflows",
     "React and TypeScript applications",
     "Public health data reconciliation",
+    "NFL data pipelines and analytics with DuckDB",
     "Mobile applications with Firebase and Kotlin",
   ],
   aiGuidance:

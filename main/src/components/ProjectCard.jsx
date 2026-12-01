@@ -1,8 +1,10 @@
-import React, { useId } from "react";
+import React, { lazy, Suspense, useId } from "react";
 import { FaArrowLeft, FaGithub, FaInfoCircle } from "react-icons/fa";
 import { StackChips } from "./MissionControl.jsx";
 import ProjectLinkCopy from "./ProjectLinkCopy.jsx";
 import { trackEvent, trackLinkClick } from "../utils/analytics";
+
+const ProjectTechnicalNotes = lazy(() => import("./ProjectTechnicalNotes.jsx"));
 
 function ProjectCard({
   id,
@@ -10,8 +12,8 @@ function ProjectCard({
   techStack,
   summary,
   outcome,
-  bullets,
   github,
+  liveUrl,
   logo,
   logoWebp,
   logoWidth,
@@ -42,6 +44,18 @@ function ProjectCard({
       hideDetails();
     }
   };
+
+  const renderDashboardLink = (tabIndex) => liveUrl ? (
+    <a
+      href={liveUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      tabIndex={tabIndex}
+      className="mc-button-secondary w-full sm:w-auto"
+    >
+      Live dashboard
+    </a>
+  ) : null;
 
   return (
     <article
@@ -98,7 +112,7 @@ function ProjectCard({
 
           <div className="relative z-10 my-5 flex flex-1 items-center justify-center rounded-2xl border border-white/10 bg-[#E8EDF2] p-5">
             <picture>
-              <source srcSet={logoWebp} type="image/webp" />
+              {logoWebp ? <source srcSet={logoWebp} type="image/webp" /> : null}
               <img
                 src={logo}
                 width={logoWidth}
@@ -107,12 +121,13 @@ function ProjectCard({
                 aria-hidden="true"
                 loading="lazy"
                 decoding="async"
-                className="max-h-36 max-w-[78%] object-contain"
+                className="mx-auto max-h-36 max-w-[78%] object-contain"
               />
             </picture>
           </div>
 
-          <div className="relative z-10 mt-auto flex justify-end">
+          <div className="relative z-10 mt-auto flex flex-wrap justify-end gap-3">
+            {renderDashboardLink(isFlipped ? -1 : 0)}
             <button
               type="button"
               onClick={showDetails}
@@ -145,22 +160,11 @@ function ProjectCard({
           >
             {title} details
           </h3>
-          <div
-            role="group"
-            aria-label={`${title} technical details`}
-            tabIndex={isFlipped ? 0 : -1}
-            className="mt-4 max-h-64 overflow-y-auto pr-2 focus:outline-hidden focus:ring-2 focus:ring-[#2563EB] focus:ring-offset-2 focus:ring-offset-[#0B1220]"
-          >
-            <ul className="space-y-3">
-              {bullets.map((bullet, index) => (
-                <li key={index} className="flex gap-3 text-sm leading-relaxed text-slate-200">
-                  <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#20A875]" />
-                  <span>{bullet}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <p className="mt-3 text-xs text-slate-400">Scroll for all technical notes.</p>
+          {isFlipped ? (
+            <Suspense fallback={<p role="status" className="mt-4 text-sm text-slate-200">Loading technical notes...</p>}>
+              <ProjectTechnicalNotes id={id} title={title} />
+            </Suspense>
+          ) : null}
           <div className="mt-4 flex flex-wrap items-start gap-3">
             <button
               type="button"
@@ -173,6 +177,7 @@ function ProjectCard({
               Back
             </button>
             {isFlipped ? <ProjectLinkCopy id={id} title={title} /> : null}
+            {renderDashboardLink(isFlipped ? 0 : -1)}
           </div>
         </div>
       </div>

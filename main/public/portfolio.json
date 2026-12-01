@@ -265,6 +265,7 @@
     "Python data workflows",
     "React and TypeScript applications",
     "Public health data reconciliation",
+    "NFL data pipelines and analytics with DuckDB",
     "Mobile applications with Firebase and Kotlin"
   ],
   "caseStudies": [
@@ -1172,6 +1173,23 @@
       "summary": "Automated infectious-disease case-count reconciliation between state health departments and CDC datasets.",
       "outcome": "Saved 5000+ hours of manual reconciliation annually.",
       "source": "https://github.com/waffy1901/CDC-Data-Reconciliation"
+    },
+    {
+      "id": "nfl-performance-analytics",
+      "title": "NFL Performance Analytics",
+      "techStack": [
+        "Python",
+        "DuckDB",
+        "Next.js",
+        "TypeScript",
+        "GitHub Actions",
+        "Netlify"
+      ],
+      "summary": "Dashboard for comparing NFL teams by regular-season results, scoring trends, and league rankings.",
+      "outcome": "Explore 10 completed seasons of team and player stats (2016-2025).",
+      "source": "https://github.com/waffy1901/nfl-performance-analytics",
+      "url": "https://waffy.dev/projects/#nfl-performance-analytics",
+      "liveUrl": "https://nfl-performance-analytics.netlify.app/"
     },
     {
       "id": "job-search-aid",

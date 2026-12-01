@@ -97,7 +97,7 @@ const routeCards = [
     label: "Projects",
     to: "/projects/",
     title: "Build portfolio",
-    detail: "Public health and mobile applications, plus a Jira-to-GKE hackathon prototype.",
+    detail: "Public health, NFL analytics, mobile apps, and a Jira-to-GKE hackathon prototype.",
   },
 ];
 
