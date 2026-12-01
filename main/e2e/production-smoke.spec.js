@@ -60,11 +60,11 @@ async function expectContentContained(container, checkClippingAncestors = false)
   expect(failures, "visible text and controls must fit their active container").toEqual([])
 }
 
-async function enlargeText(page) {
-  await page.evaluate(() => {
+async function enlargeText(root) {
+  await root.evaluate((element) => {
     // Enlarge text independently of spacing and images, like text-only zoom.
-    const sizes = Array.from(globalThis.document.querySelectorAll("body *"), (element) =>
-      [element, parseFloat(globalThis.getComputedStyle(element).fontSize)]
+    const sizes = Array.from(element.querySelectorAll("*"), (child) =>
+      [child, parseFloat(globalThis.getComputedStyle(child).fontSize)]
     )
     for (const [element, size] of sizes) element.style.fontSize = `${size * 2}px`
   })
@@ -111,7 +111,7 @@ for (const width of [320, 390]) {
       await page.goto(route, { waitUntil: "domcontentloaded" })
       const highlights = page.getByRole("list", { name: "Recent engineering outcomes" })
       const buttons = page.locator('button[aria-label^="View details for "]')
-      if (route === "/projects/") await expect(buttons).toHaveCount(3)
+      if (route === "/projects/") await expect(buttons).toHaveCount(4)
       else await expect(highlights).toBeVisible()
       await page.evaluate(() => globalThis.document.fonts.ready)
       await page.evaluate(() => globalThis.document.documentElement.style.setProperty("font-size", "200%", "important"))
@@ -125,7 +125,7 @@ for (const width of [320, 390]) {
         }
         if (route === "/experience/") await expect(page.locator("details").first()).not.toHaveAttribute("open")
       } else {
-        for (let index = 0; index < 3; index += 1) {
+        for (let index = 0; index < await buttons.count(); index += 1) {
           const button = buttons.nth(index)
           await expect(button).toHaveAttribute("aria-expanded", "false")
           const face = button.locator("xpath=ancestor::article").locator('[aria-hidden="false"]').first()
@@ -167,7 +167,7 @@ for (const width of [320, 390]) {
       let releaseLogos
       let delayedLogos = 0
       const logoGate = new Promise((resolve) => { releaseLogos = resolve })
-      await page.route(/\/assets\/(?:cdcLogo|jobSearchLogo|discoveryServiceLogo|hdLogo)-[^/]+\.(?:webp|png)$/, async (requestRoute) => {
+      await page.route(/\/assets\/(?:cdcLogo|nflDashboard|jobSearchLogo|discoveryServiceLogo|hdLogo)-[^/]+\.(?:webp|png)$/, async (requestRoute) => {
         delayedLogos += 1
         await logoGate
         await requestRoute.continue()
@@ -178,7 +178,7 @@ for (const width of [320, 390]) {
         const buttons = route === "/experience/"
           ? page.locator("summary").filter({ hasText: "Full accomplishments for Software Engineer II" })
           : page.locator('button[aria-label^="View details for "]')
-        const cardCount = route === "/projects/" ? 3 : 1
+        const cardCount = route === "/projects/" ? 4 : 1
         await expect(buttons).toHaveCount(cardCount)
         await page.evaluate(() => globalThis.document.fonts.ready)
         const cards = []
@@ -261,7 +261,7 @@ for (const width of [320, 390, 640, 1024, 1440]) {
       const outcomes = page.getByRole("list", { name: "Recent engineering outcomes" })
       await expect(outcomes).toBeVisible()
       await page.evaluate(() => globalThis.document.fonts.ready)
-      if (textScale === 2) await enlargeText(page)
+      if (textScale === 2) await enlargeText(page.locator("body"))
       const impact = page.getByRole("region", { name: "Impact metrics", exact: true })
       const metrics = impact.locator(":scope > div")
       await expect(metrics).toHaveCount(4)
@@ -286,7 +286,7 @@ for (const width of [320, 390, 640, 1024, 1440]) {
           const card = page.getByRole("article", { name: "Software Engineer II", exact: true })
           await expect(card).toBeVisible()
           await page.evaluate(() => globalThis.document.fonts.ready)
-          if (textScale === 2) await enlargeText(page)
+          if (textScale === 2) await enlargeText(page.locator("body"))
           await expectContentContained(card)
           const outcomes = card.getByRole("list", { name: "Recent engineering outcomes" })
           for (const proof of recentOutcomeProof) await expect(outcomes).toContainText(proof)
@@ -301,9 +301,19 @@ for (const width of [320, 390, 640, 1024, 1440]) {
           continue
         }
         const buttons = page.locator('button[aria-label^="View details for "]')
-        await expect(buttons).toHaveCount(3)
+        await expect(buttons).toHaveCount(4)
         await page.evaluate(() => globalThis.document.fonts.ready)
-        if (textScale === 2) await enlargeText(page)
+        if (textScale === 2) await enlargeText(page.locator("body"))
+
+        if (width >= 1024) {
+          const supportingProjects = page.getByRole("region", { name: "Data and mobile applications" })
+          const faces = supportingProjects.locator('.mc-project-flip > [aria-hidden="false"]')
+          await expect(faces).toHaveCount(3)
+          const heights = await faces.evaluateAll((elements) =>
+            elements.map((element) => element.getBoundingClientRect().height)
+          )
+          expect(Math.max(...heights) - Math.min(...heights), "Supporting project panels should match heights").toBeLessThan(1)
+        }
 
         for (let index = 0; index < await buttons.count(); index += 1) {
           const button = buttons.nth(index)
@@ -313,6 +323,7 @@ for (const width of [320, 390, 640, 1024, 1440]) {
           await expect(button).toBeVisible()
           const projectProof = [
             ["Automated infectious-disease case-count reconciliation", "Saved 5000+ hours"],
+            ["Dashboard for comparing NFL teams", "10 completed seasons"],
             ["Android job-search support application", "Fetches Adzuna jobs"],
             ["Campus event discovery and registration", "event capacities, details, and waitlists"],
           ][index]
@@ -321,10 +332,11 @@ for (const width of [320, 390, 640, 1024, 1440]) {
           await button.click()
           const details = card.getByRole("region")
           await expect(details.getByRole("heading", { level: 3 })).toBeFocused()
-          await expectContentContained(details)
-          await expect(button).toHaveAttribute("tabindex", "-1")
           const group = card.getByRole("group")
           await expect(group).toHaveAttribute("tabindex", "0")
+          if (textScale === 2) await enlargeText(group)
+          await expectContentContained(details)
+          await expect(button).toHaveAttribute("tabindex", "-1")
           await group.focus()
           await page.keyboard.press("End")
           const finalItem = group.locator("li").last()

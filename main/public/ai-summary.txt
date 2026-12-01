@@ -1002,6 +1002,23 @@ CDC Data Reconciliation:
   state health departments via application demonstrations and integrated
   suggested modifications.
 
+NFL Performance Analytics:
+* Repository: https://github.com/waffy1901/nfl-performance-analytics
+* Project: https://waffy.dev/projects/#nfl-performance-analytics
+* Live dashboard at https://nfl-performance-analytics.netlify.app/
+* Stack: Python, DuckDB, Next.js, TypeScript, GitHub Actions, Netlify
+* Purpose: Dashboard for comparing NFL teams by regular-season results,
+  scoring trends, and league rankings.
+* Result / capability: Explore 10 completed seasons of team and player stats
+  (2016-2025).
+* Validated nflverse schedules and results in Python, then used DuckDB to
+  calculate team metrics for versioned JSON snapshots.
+* Built a resumable 2016-2025 backfill and a static Next.js archive for weekly
+  team offense and player yardage leaders.
+* Automated refresh validation and deployment checks in GitHub Actions,
+  skipped unchanged snapshots, and verified rollback of the Netlify app and
+  its data together.
+
 Job Search Aid:
 * Repository: https://github.com/waffy1901/jobSearchAid
 * Stack: Kotlin, Google Firebase, Cloud Firestore, XML, Adzuna API
@@ -1182,6 +1199,7 @@ High-signal topics:
 * Python data workflows
 * React and TypeScript applications
 * Public health data reconciliation
+* NFL data pipelines and analytics with DuckDB
 * Mobile applications with Firebase and Kotlin
 
 Public discovery links:

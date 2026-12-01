@@ -110,6 +110,16 @@
         "raw": 2000,
         "gzip": 1000
       }
+    },
+    "src/components/ProjectTechnicalNotes.jsx": {
+      "js": {
+        "raw": 3300,
+        "gzip": 1600
+      },
+      "css": {
+        "raw": 2000,
+        "gzip": 1000
+      }
     }
   }
 }

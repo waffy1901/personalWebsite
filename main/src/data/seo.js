@@ -60,7 +60,7 @@ export const routeMetadata = [
     path: "/projects",
     title: "Projects | Waffy Ahmed",
     description:
-      "Software projects spanning public health reconciliation, mobile workflows, and an AI-assisted Jira-to-GKE hackathon delivery prototype.",
+      "NFL analytics, public health reconciliation, mobile apps, and an AI-assisted Jira-to-GKE delivery prototype by Waffy Ahmed.",
   },
   {
     path: "/resume",

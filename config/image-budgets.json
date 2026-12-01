@@ -14,6 +14,7 @@
     { "path": "main/src/images/profilePic-675.webp", "format": "webp", "width": 675, "height": 900, "maxBytes": 110000 },
     { "path": "main/src/images/cdcLogo.png", "format": "png", "width": 275, "height": 183, "maxBytes": 70000 },
     { "path": "main/src/images/cdcLogo.webp", "format": "webp", "width": 275, "height": 183, "maxBytes": 24000 },
+    { "path": "main/src/images/nflDashboard.webp", "format": "webp", "width": 640, "height": 400, "maxBytes": 35000 },
     { "path": "main/src/images/jobSearchLogo.png", "format": "png", "width": 259, "height": 194, "maxBytes": 37000 },
     { "path": "main/src/images/jobSearchLogo.webp", "format": "webp", "width": 259, "height": 194, "maxBytes": 15000 },
     { "path": "main/src/images/discoveryServiceLogo.png", "format": "png", "width": 300, "height": 168, "maxBytes": 34000 },

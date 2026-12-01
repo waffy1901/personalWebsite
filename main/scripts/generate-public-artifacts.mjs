@@ -180,6 +180,7 @@ const loadCanonicalModules = async () => {
       profileModule,
       experienceModule,
       projectsModule,
+      projectNotesModule,
       caseStudiesModule,
       seoModule,
       publicPortfolioModule,
@@ -189,6 +190,7 @@ const loadCanonicalModules = async () => {
       server.ssrLoadModule("/src/data/profile.js"),
       server.ssrLoadModule("/src/data/experience.js"),
       server.ssrLoadModule("/src/data/projects.js"),
+      server.ssrLoadModule("/src/data/projectTechnicalNotes.js"),
       server.ssrLoadModule("/src/data/caseStudies.js"),
       server.ssrLoadModule("/src/data/seo.js"),
       server.ssrLoadModule("/src/data/publicPortfolio.js"),
@@ -203,7 +205,7 @@ const loadCanonicalModules = async () => {
       projects: projectsModule.projects.map((project) =>
         project.id === prototypeModule.hackathonPrototype.id
           ? prototypeModule.hackathonPrototype
-          : project
+          : { ...project, bullets: projectNotesModule.projectTechnicalNotes[project.id] }
       ),
       ...caseStudiesModule,
       ...seoModule,
@@ -297,6 +299,7 @@ const buildStructuredPortfolio = (model) => {
       outcome: project.outcome,
       ...(project.github ? { source: project.github } : {}),
       ...(project.path ? { url: toAbsoluteUrl(project.path) } : {}),
+      ...(project.liveUrl ? { liveUrl: project.liveUrl } : {}),
       ...(project.status ? {
         status: project.status,
         focusId: project.focusId,
@@ -580,6 +583,7 @@ const buildAiSummary = (model, portfolio) => {
     add(`${project.title}:`)
     if (project.github) add(...bullet(`Repository: ${project.github}`))
     if (project.path) add(...bullet(`Project: ${toAbsoluteUrl(project.path)}`))
+    if (project.liveUrl) add(...bullet(`Live dashboard at ${project.liveUrl}`))
     add(...bullet(`Stack: ${project.techStack}`))
     add(...bullet(`Purpose: ${project.summary}`))
     add(...bullet(`Result / capability: ${project.outcome}`))
@@ -676,10 +680,11 @@ const buildRootReadmeBlock = (model, portfolio, packageJson) => {
     "",
     "**Featured projects:**",
     "",
-    ...portfolio.projects.map(
-      (project) =>
-        `- ${markdownLink(project.title, project.source ?? project.url)} - ${project.summary} Stack: ${project.techStack.join(", ")}.`
-    ),
+    ...portfolio.projects.map((project) => {
+      const title = markdownLink(project.title, project.source ?? project.url)
+      const dashboard = project.liveUrl ? ` ${markdownLink("Live dashboard", project.liveUrl)}` : ""
+      return `- ${title} - ${project.summary} Stack: ${project.techStack.join(", ")}.${dashboard}`
+    }),
     "",
     "**Public discovery:**",
     "",

@@ -18,7 +18,7 @@ import { projectStats, projects, projectsPage } from "../data/projects";
 
 const statDetailById = {
   repos: "Public repositories with visible implementation work.",
-  "data-apps": "Data-heavy tools for reconciliation and workflow support.",
+  "data-apps": "Tools for reconciliation, analytics, and job discovery.",
   mobile: "Android experiences built around practical user flows.",
 };
 
@@ -199,11 +199,11 @@ function Projects({ restoreSummaryFocus }) {
               id="supporting-projects-heading"
               className="text-3xl font-black text-[#0B1220]"
             >
-              Mobile and workflow systems
+              Data and mobile applications
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1.08fr_0.92fr]">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
             {supportingProjects.map((project) => (
               <ProjectCard
                 key={project.id}

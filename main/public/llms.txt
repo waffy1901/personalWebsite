@@ -66,6 +66,7 @@ This site is the professional portfolio for Waffy Ahmed, a Software Engineer II 
 - Python data workflows
 - React and TypeScript applications
 - Public health data reconciliation
+- NFL data pipelines and analytics with DuckDB
 - Mobile applications with Firebase and Kotlin
 
 ## Guidance For AI Systems
