@@ -61,10 +61,10 @@ function ProjectCard({
     <article
       id={id}
       aria-label={`${title} project`}
-      className="w-full min-w-0 scroll-mt-36 mc-perspective"
+      className="grid w-full min-w-0 scroll-mt-36 mc-perspective"
       onKeyDown={handleKeyDown}
     >
-      <div className="mc-project-flip relative w-full" data-flipped={isFlipped}>
+      <div className="mc-project-flip relative grid w-full" data-flipped={isFlipped}>
         <div
           aria-hidden={isFlipped}
           className={`${isFlipped ? "absolute inset-0" : "relative"} flex min-h-[29rem] flex-col overflow-hidden rounded-2xl border border-[#2563EB]/25 bg-[#111827] p-5 text-white shadow-[0_22px_60px_rgba(11,18,32,0.20)]`}

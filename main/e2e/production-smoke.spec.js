@@ -305,6 +305,16 @@ for (const width of [320, 390, 640, 1024, 1440]) {
         await page.evaluate(() => globalThis.document.fonts.ready)
         if (textScale === 2) await enlargeText(page.locator("body"))
 
+        if (width >= 1024) {
+          const supportingProjects = page.getByRole("region", { name: "Data and mobile applications" })
+          const faces = supportingProjects.locator('.mc-project-flip > [aria-hidden="false"]')
+          await expect(faces).toHaveCount(3)
+          const heights = await faces.evaluateAll((elements) =>
+            elements.map((element) => element.getBoundingClientRect().height)
+          )
+          expect(Math.max(...heights) - Math.min(...heights), "Supporting project panels should match heights").toBeLessThan(1)
+        }
+
         for (let index = 0; index < await buttons.count(); index += 1) {
           const button = buttons.nth(index)
           const card = button.locator("xpath=ancestor::article")
