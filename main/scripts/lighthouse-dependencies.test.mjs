@@ -41,8 +41,8 @@ describe('Lighthouse transitive glob compatibility', () => {
         .map((pattern) => `${pattern}?(\\?*)?(#*)`);
       const expected = files.filter((file) => !file.startsWith('ignored/') && file !== 'styles.css')
         .map((file) => resolve(root, file)).sort();
-      expect((await globFiles(patterns, { root, ignore: ['**/ignored/**'] })).sort()).toEqual(expected);
-      expect((await globFiles(join(root, '**/*.js'), { ignore: ['**/ignored/**'] })).sort())
+      expect((await globFiles(patterns, { cwd: root, root, ignore: ['**/ignored/**'] })).sort()).toEqual(expected);
+      expect((await globFiles(join(root, '**/*.js'), { cwd: root, ignore: ['**/ignored/**'] })).sort())
         .toEqual([resolve(root, 'app.js')]);
     },
   );

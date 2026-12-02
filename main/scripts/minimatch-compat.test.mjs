@@ -22,7 +22,7 @@ describe('patched minimatch compatibility', () => {
     expect(cjs.defaults({ nocase: true })('APP.JSX', '*.jsx')).toBe(true);
     const manifest = require('minimatch-patched/package.json');
     expect(manifest.name).toBe('minimatch');
-    expect(manifest.version).toBe('11.0.1');
+    expect(manifest.version).toBe('11.0.10');
     for (const consumer of ['eslint', 'eslint-plugin-react', '@eslint/config-array', '@eslint/eslintrc']) {
       const consumerRequire = createRequire(require.resolve(consumer));
       expect(consumerRequire.resolve('minimatch')).toBe(require.resolve('minimatch'));
