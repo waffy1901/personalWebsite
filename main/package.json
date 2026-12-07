@@ -71,9 +71,6 @@
     "minimatch": "file:tools/minimatch-compat"
   },
   "overrides": {
-    "minimatch": "$minimatch",
-    "@sentry/bundler-plugins": {
-      "glob": "14.0.6"
-    }
+    "minimatch": "$minimatch"
   }
 }
