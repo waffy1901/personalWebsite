@@ -211,9 +211,10 @@ rejects edited comments even if someone restored the original text. A rerun
 reuses the existing comment and respects manual closure. A completed issue
 can resume only when the last close event is by `github-actions[bot]` after that
 comment and all expected values match.
-Uncertain authorship, edited evidence, different markers, changed metadata, stale
-run evidence, or expired credentials require manual reconciliation. It never
-reopens issues, creates follow-up issues, redeploys, or retries writes in a loop.
+Uncertain evidence readback, edited evidence, conflicting or duplicate bot markers,
+changed metadata, stale run evidence, or expired credentials require manual
+reconciliation. It never reopens issues, creates follow-up issues, redeploys, or
+retries writes in a loop.
 
 ## One-time setup and operation
 

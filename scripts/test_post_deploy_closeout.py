@@ -24,6 +24,13 @@ NOW = datetime(2026, 11, 5, 2, tzinfo=timezone.utc)
 BODY = "## Acceptance\n- [ ] Canonical routes return the configured status.\nRetain the reviewed source implementation.\n"
 
 
+def issue_comment(comment_id, body, author_id=c.BOT_ID):
+    return {"id": comment_id, "node_id": f"comment-node-{comment_id}", "body": body, "user": {"id": author_id},
+            "created_at": "2026-11-05T02:00:00Z", "updated_at": "2026-11-05T02:00:00Z",
+            "issue_url": f"https://api.github.com/repos/{c.REPO}/issues/123",
+            "html_url": f"https://github.com/{c.REPO}/issues/123#issuecomment-{comment_id}"}
+
+
 def contract():
     return {"version": 1, "issue": 123, "body_sha256": c.digest(BODY),
             "evidence_needed": ["Source", "Local checks", "Production HTTP"],
@@ -148,10 +155,7 @@ class FakeAPI:
 
     def post_comment(self, number, body):
         self.writes.append("comment")
-        result = {"id": 99, "node_id": "comment-node", "body": body, "user": {"id": c.BOT_ID},
-                  "created_at": "2026-11-05T02:00:00Z", "updated_at": "2026-11-05T02:00:00Z",
-                  "issue_url": f"https://api.github.com/repos/{c.REPO}/issues/123",
-                  "html_url": f"https://github.com/{c.REPO}/issues/123#issuecomment-99"}
+        result = issue_comment(99, body)
         self.comment_values.append(result)
         if self.fail == "lost comment response":
             raise c.Pending("lost comment response")
@@ -201,6 +205,14 @@ class CloseoutTests(unittest.TestCase):
         self.assertGreaterEqual(self.api.reads.count("site"), 5)
         self.assertGreaterEqual(self.api.reads.count("comment"), 4)
         self.assertIn("human-reviewed", self.api.comment_values[0]["body"])
+
+    def test_issue_discussion_quoting_a_marker_allows_first_closeout(self):
+        discussion = issue_comment(98, f"An earlier run logged `<!-- portfolio-auto-closeout:v1:123:{SHA}:41:1 -->`.",
+                                   author_id=123)
+        self.api.comment_values.append(discussion)
+        self.assertEqual("verified", self.run_closeout()["status"])
+        self.assertEqual(["comment", "close", "done"], self.api.writes)
+        self.assertEqual(discussion, self.api.comment_values[0])
 
     def test_required_upstream_steps_fail_closed(self):
         for job in range(3):
@@ -342,6 +354,18 @@ class CloseoutTests(unittest.TestCase):
         self.api.hook = change
         self.assert_pending_without_writes()
 
+    def test_concurrent_issue_discussion_change_prevents_first_write(self):
+        self.api.comment_values.append(issue_comment(98, "Thanks for checking this.", author_id=123))
+
+        def change(method, api):
+            if method == "comments" and api.reads.count("comments") == 2:
+                api.comment_values[0]["body"] += " Edited."
+
+        self.api.hook = change
+        with self.assertRaisesRegex(c.Pending, "issue comments changed before evidence write"):
+            self.run_closeout()
+        self.assertEqual([], self.api.writes)
+
     def test_pointer_changes_before_first_write(self):
         def change(method, api):
             if method == "comments" and api.reads.count("comments") == 2:
@@ -411,6 +435,37 @@ class CloseoutTests(unittest.TestCase):
         self.assertEqual("verified", self.run_closeout()["status"])
         self.assertEqual(["comment", "close", "done"], self.api.writes)
 
+    def test_resume_uses_bot_evidence_when_discussion_repeats_the_body(self):
+        self.api.fail = "done"
+        with self.assertRaisesRegex(c.Pending, "project write failed"):
+            self.run_closeout()
+        evidence = self.api.comment_values[0]
+        self.api.comment_values.append(issue_comment(100, evidence["body"], author_id=123))
+        self.api.fail = None
+        self.api.writes.clear()
+        resumed = self.run_closeout()
+        self.assertEqual("verified", resumed["status"])
+        self.assertEqual(evidence["html_url"], resumed["comment"])
+        self.assertEqual(["done"], self.api.writes)
+
+    def test_duplicate_or_different_bot_markers_stop_recovery(self):
+        for problem, message in (("duplicate", "duplicate own closeout comments"),
+                                 ("different", "different closeout marker exists")):
+            with self.subTest(problem=problem):
+                self.api = FakeAPI()
+                self.api.fail = "close"
+                with self.assertRaisesRegex(c.Pending, "close failed"):
+                    self.run_closeout()
+                body = self.api.comment_values[0]["body"]
+                if problem == "different":
+                    body = body.replace(":42:1 -->", ":41:1 -->", 1)
+                self.api.comment_values.append(issue_comment(100, body))
+                self.api.fail = None
+                self.api.writes.clear()
+                with self.assertRaisesRegex(c.Pending, message):
+                    self.run_closeout()
+                self.assertEqual([], self.api.writes)
+
     def test_partial_close_and_project_failure_resume_from_original_expectation(self):
         for failure in ("close", "done"):
             with self.subTest(failure=failure):
@@ -449,17 +504,23 @@ class CloseoutTests(unittest.TestCase):
         self.api.writes.clear()
         self.assert_pending_without_writes()
 
-    def test_rerun_rejects_changed_baseline_or_comment_author(self):
+    def test_rerun_rejects_project_drift_from_baseline(self):
         self.run_closeout()
         self.api.project_value["fields"]["Effort"] = {"number": 9}
         self.api.writes.clear()
         self.assert_pending_without_writes()
-        self.api = FakeAPI()
-        self.run_closeout()
-        self.api.comment_values[0]["user"]["id"] = 123
-        self.api.writes.clear()
-        self.assert_pending_without_writes()
 
+    def test_rerun_rejects_author_mismatch_at_independent_comment_readback(self):
+        self.api.fail = "close"
+        with self.assertRaisesRegex(c.Pending, "close failed"):
+            self.run_closeout()
+        self.api.fail = None
+        self.api.writes.clear()
+        detail = {**self.api.comment_values[0], "user": {"id": 123}}
+        with patch.object(self.api, "comment", return_value=detail):
+            with self.assertRaisesRegex(c.Pending, "independent comment readback mismatch"):
+                self.run_closeout()
+        self.assertEqual([], self.api.writes)
 
     def test_edited_evidence_comment_stops_recovery_even_with_original_body(self):
         self.api.fail = "close"

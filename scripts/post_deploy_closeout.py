@@ -28,7 +28,7 @@ _spec.loader.exec_module(_deployment_evidence)
 REPO = "waffy1901/personalWebsite"
 PROJECT_URL = "https://github.com/users/waffy1901/projects/2"
 UPSTREAM = ".github/workflows/release-on-deploy.yml"
-UPSTREAM_HASH = "0a0c22bae41f851ddcd83d887b7bd76e825bf7aa613c84d8da3e188b25353fe6"
+UPSTREAM_HASH = "8ec89ac56bc56dc8e5fe9bacf6d5858060f7bee22c4306a7f7fb10bfd9f526f2"
 BOT_ID = 41898282  # GitHub's github-actions[bot], not a contract-supplied identity.
 SHA = re.compile(r"[0-9a-f]{40}")
 TASK = re.compile(r"^(\s*(?:[-*+] |[0-9]+[.)] )\[)([ xX])(\].*)$")
@@ -795,7 +795,8 @@ def execute(api, event, now=None, report=None):
     current_project = api.project(current_issue)
     comments = api.comments(number)
     marker = f"<!-- portfolio-auto-closeout:v1:{number}:{run['head_sha']}:{run['id']}:{run['run_attempt']} -->"
-    marked = [c for c in comments if "<!-- portfolio-auto-closeout:" in c.get("body", "")]
+    marked = [c for c in comments if c.get("user", {}).get("id") == BOT_ID
+              and "<!-- portfolio-auto-closeout:" in c.get("body", "")]
     matching = [c for c in marked if c["body"].startswith(marker + "\n")]
     require(len(matching) <= 1, "duplicate own closeout comments")
     require(len(marked) == len(matching), "different closeout marker exists; manual reconciliation required")
@@ -805,7 +806,6 @@ def execute(api, event, now=None, report=None):
     payload = {"contract": contract, "run": identity, "deployment": deploy, "evidence": evidence,
                "pr_url": pr_url}
     if comment:
-        require(comment.get("user", {}).get("id") == BOT_ID, "closeout marker was not written by github-actions[bot]")
         encoded = re.findall(r"<!-- closeout-baseline:([A-Za-z0-9+/=]+) -->", comment["body"])
         require(len(encoded) == 1, "own baseline missing/ambiguous")
         saved = strict_json(base64.b64decode(encoded[0], validate=True).decode())
