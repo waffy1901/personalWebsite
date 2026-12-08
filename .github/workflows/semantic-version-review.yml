@@ -1,0 +1,38 @@
+name: Weekly semantic version review
+
+"on":
+  schedule:
+    - cron: "17 9 * * 1"
+      timezone: America/New_York
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  review:
+    name: Recommend a semantic version bump
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out the reviewed commit and release tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.22.3
+
+      - name: Check version review fixtures
+        run: node --test scripts/semantic-version-review.node-test.mjs
+
+      - name: Write the recommendation to the run summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/semantic-version-review.mjs

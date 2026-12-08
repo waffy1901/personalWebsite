@@ -37,6 +37,14 @@ Before implementation, the review-gated workflow records a provisional assessmen
 
 The primary implementation PR never changes `main/package.json` or `main/package-lock.json` merely to carry its own proposed bump. When a primary change needs a bump, first merge and verify the exact production deployment. Only then can a later direct `IMPLEMENT_TO_PR` grant authorize a dedicated version-only PR. That later PR is classified `release-carrier`; it does not recursively schedule another version bump. It still requires independent review, exact merge authorization, and post-merge verification. Publishing its semantic release remains a separate, later `RELEASE_OR_DEPLOY` authorization.
 
+## Weekly review
+
+The [Weekly semantic version review](../.github/workflows/semantic-version-review.yml) runs Mondays at 9:17 a.m. Eastern and supports manual runs from `main`. Its Actions summary compares the latest published semantic release tag with the run's exact `main` commit and links every intervening first-parent commit and associated merged PR.
+
+The review reads each PR's `Semantic Version Assessment` section. Use a single `Decision` line and include the full `base-sha...head-sha` range from the assessment. Missing, ambiguous, or stale assessments and commits without a verifiable merged PR require review. The highest applicable decision sets the proposed version when coverage is complete. A `release-carrier` contributes no bump, and a breaking change during `0.x` contributes a minor bump under this repository's policy.
+
+The report uses read-only repository access and shows when the package version already covers the proposed bump. Use the operator procedure below for an approved bump. Run the offline fixtures with `node --test scripts/semantic-version-review.node-test.mjs`.
+
 ## Operator procedure
 
 1. Land the primary implementation with a merge commit on `main`, then wait for its **Create deployment release** workflow and Netlify production deploy to succeed.
