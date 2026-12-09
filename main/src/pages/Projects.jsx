@@ -131,9 +131,9 @@ function Projects({ restoreSummaryFocus }) {
         {featuredProject ? (
           <PresentationPanel
             aria-labelledby="featured-project-heading"
-            className="p-5 text-white sm:p-7"
+            className="mc-featured-project p-5 text-white sm:p-7"
           >
-            <div className="relative z-10 grid gap-7 lg:grid-cols-[minmax(0,0.92fr)_minmax(min(21rem,50%),1.08fr)] lg:items-center">
+            <div className="mc-featured-project-layout relative z-10 grid gap-7">
               <div>
                 <StatusBadge tone="orange" surface="dark">Public build</StatusBadge>
                 <h2
