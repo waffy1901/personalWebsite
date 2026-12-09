@@ -138,8 +138,10 @@
   }
 
   .mc-system-diagram {
+    container: system-diagram / inline-size;
     position: relative;
     overflow: hidden;
+    overflow-wrap: anywhere;
     border-radius: 1.5rem;
     border: 1px solid rgba(148, 163, 184, 0.22);
     background-color: #030712;
@@ -150,7 +152,7 @@
       linear-gradient(rgba(37, 99, 235, 0.08) 1px, transparent 1px),
       linear-gradient(90deg, rgba(37, 99, 235, 0.08) 1px, transparent 1px);
     background-size: auto, auto, auto, 28px 28px, 28px 28px;
-    padding: 1rem;
+    padding: min(1rem, 4%);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.08),
       inset 0 0 42px rgba(37, 99, 235, 0.12);
@@ -165,21 +167,59 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
   }
 
-  .mc-system-hub {
-    @apply rounded-2xl border border-[#F96302]/70 bg-[#0B1220]/90 p-4 text-center shadow-[0_0_0_1px_rgba(249,99,2,0.16),0_0_36px_rgba(249,99,2,0.42),inset_0_0_24px_rgba(249,99,2,0.10)];
+  .mc-system-grid {
+    --diagram-gap: 0.75rem;
+    position: relative;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+    gap: var(--diagram-gap);
   }
 
-  .mc-system-link {
-    position: absolute;
-    height: 2px;
-    border-radius: 999px;
-    background: linear-gradient(90deg, transparent, #f96302 20%, #ffb077 50%, #f96302 80%, transparent);
-    box-shadow: 0 0 18px rgba(249, 99, 2, 0.72);
-    transform-origin: center;
+  .mc-system-hub {
+    @apply rounded-2xl border border-[#F96302]/70 bg-[#0B1220]/90 text-center shadow-[0_0_0_1px_rgba(249,99,2,0.16),0_0_36px_rgba(249,99,2,0.42),inset_0_0_24px_rgba(249,99,2,0.10)];
+    grid-column: 1 / -1;
+    padding: min(1rem, 7%);
   }
 
   .mc-system-node {
-    @apply rounded-2xl border bg-[#07111f]/90 p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_16px_36px_rgba(0,0,0,0.28)];
+    @apply rounded-2xl border bg-[#07111f]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_16px_36px_rgba(0,0,0,0.28)];
+    padding: min(0.75rem, 10%);
+  }
+
+  @container system-diagram (min-width: 28rem) {
+    .mc-system-grid {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr);
+      grid-template-rows: repeat(3, auto);
+    }
+
+    .mc-system-hub {
+      /* Reserve the middle column while the surrounding cards grow with their text. */
+      position: relative;
+      grid-column: 2;
+      grid-row: 1 / -1;
+      align-self: center;
+    }
+
+    .mc-system-hub::before,
+    .mc-system-hub::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      width: var(--diagram-gap);
+      height: 2px;
+      pointer-events: none;
+      background: linear-gradient(90deg, #f96302, #ffb077, #f96302);
+      box-shadow: 0 0 18px rgba(249, 99, 2, 0.72);
+    }
+
+    .mc-system-hub::before {
+      right: 100%;
+    }
+
+    .mc-system-hub::after {
+      left: 100%;
+    }
   }
 
   .mc-system-node-blue {
