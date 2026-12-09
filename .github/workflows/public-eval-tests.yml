@@ -28,4 +28,15 @@ jobs:
           python-version: '3.11'
 
       - name: Run public demo tests
-        run: env -u PORTFOLIO_EVALS_PACK python3 -B -m unittest discover -s evals -p test_demo.py -v
+        run: |
+          env -u PORTFOLIO_EVALS_PACK python3 -B - <<'PYTHON'
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("evals", pattern="test_demo.py")
+          if suite.countTestCases() == 0:
+              raise SystemExit("No public eval tests discovered in evals/test_demo.py.")
+
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful():
+              raise SystemExit(1)
+          PYTHON
