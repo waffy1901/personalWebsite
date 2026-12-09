@@ -61,6 +61,15 @@ jobs:
           node main/scripts/release-version.mjs "$REQUESTED_VERSION"
           echo "tag=v${REQUESTED_VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Load Netlify verifier from the workflow revision
+        run: |
+          set -euo pipefail
+          verifier_dir="${RUNNER_TEMP}/semantic-release-verifier"
+          mkdir -p "$verifier_dir"
+          for script in check_netlify_deploy_state.py check_netlify_published_deploy.py resolve_semantic_release_deploy.py; do
+            git show "${GITHUB_WORKFLOW_SHA}:scripts/${script}" > "${verifier_dir}/${script}"
+          done
+
       - name: Verify current Netlify production deploy
         id: netlify
         env:
@@ -68,110 +77,48 @@ jobs:
           NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
           TARGET_COMMIT: ${{ inputs.target_commit }}
         run: |
-          set -euo pipefail
-
-          if [ -z "${NETLIFY_AUTH_TOKEN}" ] || [ -z "${NETLIFY_SITE_ID}" ]; then
-            echo "NETLIFY_AUTH_TOKEN and NETLIFY_SITE_ID secrets are required." >&2
-            exit 1
-          fi
-
-          curl -fsS \
-            -H "Authorization: Bearer ${NETLIFY_AUTH_TOKEN}" \
-            "https://api.netlify.com/api/v1/sites/${NETLIFY_SITE_ID}" \
-            | python3 -c '
-          import json
-          import re
-          import sys
-          from urllib.parse import urlsplit
-
-          expected_commit, output_path = sys.argv[1:]
-
-          def fail(message):
-              raise SystemExit(f"Invalid Netlify published deploy: {message}")
-
-          def reject_constant(value):
-              fail(f"response contains invalid JSON constant {value}")
-
-          def unique_object(pairs):
-              result = {}
-              for key, value in pairs:
-                  if key in result:
-                      fail("response contains a duplicate object member")
-                  result[key] = value
-              return result
-
-          try:
-              response = sys.stdin.buffer.read().decode("utf-8")
-              site = json.loads(
-                  response,
-                  parse_constant=reject_constant,
-                  object_pairs_hook=unique_object,
-              )
-          except (json.JSONDecodeError, UnicodeDecodeError):
-              fail("site response is not valid JSON")
-
-          if not isinstance(site, dict):
-              fail("site response must be an object")
-          deploy = site.get("published_deploy")
-          if not isinstance(deploy, dict):
-              fail("published_deploy must be an object")
-          if deploy.get("state") != "ready":
-              fail("published_deploy is not ready")
-
-          commit_ref = deploy.get("commit_ref")
-          if not isinstance(commit_ref, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_ref):
-              fail("published_deploy.commit_ref must be a lowercase 40-character SHA")
-          if commit_ref != expected_commit:
-              fail("published_deploy.commit_ref does not match target_commit")
-
-          deploy_id = deploy.get("id")
-          if not isinstance(deploy_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", deploy_id):
-              fail("published_deploy.id is missing or unsafe")
-
-          deploy_url = deploy.get("deploy_ssl_url") or deploy.get("ssl_url")
-          if not isinstance(deploy_url, str):
-              fail("published_deploy HTTPS URL is missing")
-          if any(
-              character.isspace() or ord(character) < 32 or ord(character) == 127
-              for character in deploy_url
-          ):
-              fail("published_deploy HTTPS URL contains whitespace or control characters")
-          if "\\" in deploy_url:
-              fail("published_deploy URL is malformed")
-          try:
-              parsed_url = urlsplit(deploy_url)
-              parsed_url.port
-          except ValueError:
-              fail("published_deploy URL is malformed")
-          if parsed_url.scheme != "https" or not parsed_url.hostname or parsed_url.username or parsed_url.password:
-              fail("published_deploy URL must be HTTPS without credentials")
-
-          with open(output_path, "a", encoding="utf-8") as output:
-              output.write(f"id={deploy_id}\n")
-              output.write(f"url={deploy_url}\n")
-          ' "$TARGET_COMMIT" "$GITHUB_OUTPUT"
+          python3 "${RUNNER_TEMP}/semantic-release-verifier/resolve_semantic_release_deploy.py" --github-output "$GITHUB_OUTPUT"
 
       - name: Require matching deployment provenance release
         id: deploy_release
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TARGET_COMMIT: ${{ inputs.target_commit }}
+          NETLIFY_DEPLOY_ID: ${{ steps.netlify.outputs.id }}
+          NETLIFY_DEPLOY_URL: ${{ steps.netlify.outputs.url }}
         with:
           script: |
+            const { execFileSync } = require('node:child_process');
+            const target = process.env.TARGET_COMMIT;
+            const deployId = process.env.NETLIFY_DEPLOY_ID;
+            const deployUrl = process.env.NETLIFY_DEPLOY_URL;
             const releases = await github.paginate(github.rest.repos.listReleases, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               per_page: 100,
             });
-            const release = releases.find((candidate) => (
-              !candidate.draft
-              && candidate.tag_name.startsWith('deploy-')
-              && candidate.target_commitish === process.env.TARGET_COMMIT
-            ));
-            if (!release) {
-              core.setFailed(`No published deploy-* release targets ${process.env.TARGET_COMMIT}.`);
-              return;
+            const matches = releases.filter((candidate) => {
+              if (candidate.draft !== false || candidate.prerelease !== false
+                  || typeof candidate.tag_name !== 'string' || !candidate.tag_name.startsWith('deploy-')
+                  || candidate.target_commitish !== target || typeof candidate.body !== 'string') {
+                return false;
+              }
+              const lines = candidate.body.split(/\r?\n/);
+              const matchesField = (prefix, value) => {
+                const fields = lines.filter((line) => line.startsWith(prefix));
+                return fields.length === 1 && fields[0] === `${prefix}${value}`;
+              };
+              return matchesField('Automated release for deployment commit ', `${target}.`)
+                && matchesField('- Netlify deploy ID: ', deployId)
+                && matchesField('- Netlify deploy: ', deployUrl)
+                && candidate.html_url === `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/releases/tag/${candidate.tag_name}`;
+            });
+            if (matches.length !== 1) {
+              throw new Error('Expected exactly one published deploy-* release matching the target commit, deploy ID, and immutable URL.');
             }
+            const [release] = matches;
+            const tagTarget = execFileSync('git', ['rev-parse', '--verify', `refs/tags/${release.tag_name}^{commit}`], { encoding: 'utf8' }).trim();
+            if (tagTarget !== target) throw new Error('Deployment release tag does not resolve to the target commit.');
             core.setOutput('tag', release.tag_name);
             core.setOutput('url', release.html_url);
 
@@ -244,6 +191,8 @@ jobs:
           TARGET_COMMIT: ${{ inputs.target_commit }}
           RELEASE_TAG: ${{ steps.target.outputs.tag }}
           PREVIOUS_TAG: ${{ steps.semantic_state.outputs.previous_tag }}
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
           NETLIFY_DEPLOY_ID: ${{ steps.netlify.outputs.id }}
           NETLIFY_DEPLOY_URL: ${{ steps.netlify.outputs.url }}
           DEPLOY_RELEASE_TAG: ${{ steps.deploy_release.outputs.tag }}
@@ -251,6 +200,7 @@ jobs:
         with:
           script: |
             const { execFileSync } = require('node:child_process');
+            const { join } = require('node:path');
             const target = process.env.TARGET_COMMIT;
             const previousTag = process.env.PREVIOUS_TAG;
             const commits = previousTag
@@ -285,6 +235,12 @@ jobs:
               '## Relevant pull requests',
               ...(pullLines.length ? pullLines : ['- No pull request was associated with the selected commit range.']),
             ].join('\n');
+            const verifier = join(process.env.RUNNER_TEMP, 'semantic-release-verifier', 'resolve_semantic_release_deploy.py');
+            const current = JSON.parse(execFileSync('python3', [verifier], { encoding: 'utf8' }));
+            if (current.deploy_id !== process.env.NETLIFY_DEPLOY_ID || current.deploy_url !== process.env.NETLIFY_DEPLOY_URL) {
+              throw new Error('Netlify no longer publishes the verified deployment.');
+            }
+
             const release = await github.rest.repos.createRelease({
               owner: context.repo.owner,
               repo: context.repo.repo,
