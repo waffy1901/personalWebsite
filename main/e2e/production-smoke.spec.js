@@ -70,6 +70,111 @@ async function enlargeText(root) {
   })
 }
 
+const systemDiagrams = [
+  ["/", "Autoscaling rollout", [
+    "Traffic baseline", "Autoscaling policy", "Grafana", "Throughput", "CPU pressure", "Recovery",
+  ]],
+  ["/projects/", "CDC reconciliation", [
+    "State datasets", "Python compare", "FastAPI stats", "React review", "Stakeholders", "Saved time",
+  ]],
+  ["/case-studies/legacy-deployment-recovery/", "Deployment Automation", [
+    "Ownership gap", "Pipeline recovery", "Rotation readiness", "8", "0", "Java 1.8",
+  ]],
+  ["/case-studies/cdc-data-reconciliation/", "Full-Stack Data Systems", [
+    "Data comparison", "API and storage", "Operational review", "5000+", "50", "25+",
+  ]],
+]
+
+async function expectDiagramTextReadable(diagram) {
+  const failures = await diagram.evaluate((figure) => {
+    const failures = []
+    for (const label of figure.querySelectorAll("p, figcaption")) {
+      const text = label.textContent.trim()
+      const card = label.closest(".mc-system-hub, .mc-system-node") ?? figure
+      const range = globalThis.document.createRange()
+      range.selectNodeContents(label)
+
+      const bounds = card.getBoundingClientRect()
+      const figureBounds = figure.getBoundingClientRect()
+      const rects = Array.from(range.getClientRects()).filter((rect) => rect.width && rect.height)
+      const scrollY = globalThis.scrollY
+      if (!rects.length) failures.push(`${text}: missing text rectangles`)
+
+      for (const rect of rects) {
+        const left = Math.max(0, bounds.left, figureBounds.left)
+        const right = Math.min(globalThis.innerWidth, bounds.right, figureBounds.right)
+        if (rect.left < left - 1 || rect.right > right + 1 ||
+            rect.top < Math.max(bounds.top, figureBounds.top) - 1 ||
+            rect.bottom > Math.min(bounds.bottom, figureBounds.bottom) + 1) {
+          failures.push(`${text}: outside its card or diagram`)
+          break
+        }
+
+        // Bring each line below the sticky site header by moving only the
+        // window, leaving any overflowing diagram ancestors in place.
+        const documentY = scrollY + rect.top + rect.height / 2
+        globalThis.scrollTo({ top: documentY - globalThis.innerHeight * 2 / 3, behavior: "instant" })
+        const y = documentY - globalThis.scrollY
+        const blockedPoints = [0.15, 0.5, 0.85].flatMap((fraction) => {
+          const hit = globalThis.document.elementFromPoint(rect.left + rect.width * fraction, y)
+          return label.contains(hit) ? [] : [hit?.tagName ?? "outside the viewport"]
+        })
+        if (blockedPoints.length) {
+          failures.push(`${text}: text covered or clipped (${blockedPoints.join(", ")})`)
+          break
+        }
+      }
+    }
+    return failures
+  })
+  expect(failures, "Every diagram label, detail and caption must paint inside its card without occlusion").toEqual([])
+}
+
+for (const width of [320, 390, 640, 768, 1024, 1440]) {
+  for (const enlargement of ["none", "text-only", "root-font"]) {
+    test(`system diagram text is readable at ${width}px with ${enlargement} enlargement`, async ({ page, baseURL }, testInfo) => {
+      test.skip(!useLocalPreview, "System diagram layout checks run only against the isolated loopback build")
+      test.skip(testInfo.project.metadata.viewportClass !== "desktop", "Explicit width profiles run once per browser engine")
+      expect(new URL(baseURL).hostname).toBe("127.0.0.1")
+      await page.route("**/*", async (route) => {
+        const request = route.request()
+        if (new URL(request.url()).origin === baseURL && ["GET", "HEAD"].includes(request.method())) await route.fallback()
+        else await route.abort("blockedbyclient")
+      })
+      await page.setViewportSize({ width, height: 1000 })
+      await page.emulateMedia({ reducedMotion: "reduce" })
+
+      for (const [route, hubLabel, nodeLabels] of systemDiagrams) {
+        await test.step(route, async () => {
+          await page.goto(route, { waitUntil: "domcontentloaded" })
+          const diagram = page.locator("figure.mc-system-diagram")
+          const hub = diagram.locator(".mc-system-hub > p:last-child")
+          await expect(diagram).toBeVisible()
+          await expect(hub).toHaveText(hubLabel)
+          await expect(diagram.locator(".mc-system-node > p:first-of-type")).toHaveText(nodeLabels)
+          await page.evaluate(() => globalThis.document.fonts.ready)
+
+          if (enlargement === "text-only") await enlargeText(diagram)
+          if (enlargement === "root-font") {
+            await page.evaluate(() => { globalThis.document.documentElement.style.fontSize = "200%" })
+            await expect(page.locator("html")).toHaveCSS("font-size", "32px")
+          }
+
+          await expectDiagramTextReadable(diagram)
+          if (route === "/projects/" && width === 1024 && enlargement === "root-font") {
+            const lines = await hub.evaluate((label) => {
+              const range = globalThis.document.createRange()
+              range.selectNodeContents(label)
+              return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size
+            })
+            expect(lines, "At 1024px the featured card must leave enough room for both words of the hub title").toBeLessThanOrEqual(2)
+          }
+        })
+      }
+    })
+  }
+}
+
 async function expectProofTextWithinClippingPanel(proof, panelSelector) {
   const geometry = await proof.evaluate((element, expectedPanelSelector) => {
     let panel = element.parentElement

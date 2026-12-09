@@ -65,17 +65,6 @@ const nodeToneClasses = {
   purple: "mc-system-node-purple",
 }
 
-const diagramPositions = [
-  "sm:left-[7%] sm:top-[8%]",
-  "sm:left-1/2 sm:top-[5%] sm:-translate-x-1/2",
-  "sm:right-[7%] sm:top-[8%]",
-  "sm:left-[3%] sm:top-1/2 sm:-translate-y-1/2",
-  "sm:right-[3%] sm:top-1/2 sm:-translate-y-1/2",
-  "sm:left-[10%] sm:bottom-[7%]",
-  "sm:left-1/2 sm:bottom-[5%] sm:-translate-x-1/2",
-  "sm:right-[10%] sm:bottom-[7%]",
-]
-
 export function PageShell({ children, className = "" }) {
   return (
     <main id="main-content" tabIndex={-1} className={`mc-page ${className}`}>
@@ -259,23 +248,10 @@ export function SystemDiagram({
   caption,
   className = "",
 }) {
-  const visibleNodes = nodes.slice(0, diagramPositions.length)
-
   return (
     <figure className={`mc-system-diagram ${className}`}>
-      <div className="relative z-10 grid grid-cols-2 gap-3 sm:block sm:min-h-[24rem]">
-        <div className="pointer-events-none absolute inset-0 hidden sm:block" aria-hidden="true">
-          <span className="mc-system-link left-[28%] top-[29%] w-[20%] rotate-[34deg]" />
-          <span className="mc-system-link right-[28%] top-[29%] w-[20%] -rotate-[34deg]" />
-          <span className="mc-system-link left-[24%] top-1/2 w-[24%]" />
-          <span className="mc-system-link right-[24%] top-1/2 w-[24%]" />
-          <span className="mc-system-link bottom-[28%] left-[28%] w-[20%] -rotate-[34deg]" />
-          <span className="mc-system-link bottom-[28%] right-[28%] w-[20%] rotate-[34deg]" />
-          <span className="mc-system-link left-1/2 top-[29%] w-[18%] -translate-x-1/2 rotate-90" />
-          <span className="mc-system-link bottom-[29%] left-1/2 w-[18%] -translate-x-1/2 rotate-90" />
-        </div>
-
-        <div className="mc-system-hub col-span-2 sm:absolute sm:left-1/2 sm:top-1/2 sm:w-[12.5rem] sm:-translate-x-1/2 sm:-translate-y-1/2">
+      <div className="mc-system-grid">
+        <div className="mc-system-hub">
           {centerDetail ? (
             <p className="text-[0.64rem] font-black uppercase tracking-[0.18em] text-[#FFB077]">
               {centerDetail}
@@ -284,14 +260,14 @@ export function SystemDiagram({
           <p className="mt-2 text-xl font-black leading-tight text-white">{centerLabel}</p>
         </div>
 
-        {visibleNodes.map((node, index) => {
+        {nodes.map((node, index) => {
           const Icon = node.icon
           const toneClass = nodeToneClasses[node.tone] ?? nodeToneClasses.blue
 
           return (
             <div
               key={`${node.label}-${index}`}
-              className={`mc-system-node ${toneClass} sm:absolute sm:w-[8.6rem] ${diagramPositions[index]}`}
+              className={`mc-system-node ${toneClass}`}
             >
               {Icon ? <Icon className="h-5 w-5" aria-hidden="true" /> : null}
               <p className="mt-3 text-sm font-black leading-tight text-white">{node.label}</p>
