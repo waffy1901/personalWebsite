@@ -155,34 +155,29 @@ Application development:
 Professional Experience:
 
 Software Engineer II, The Home Depot, Atlanta, GA (July 2026 - Present):
-* Led security and CI/CD remediation across approximately 15 booking services,
-  directly remediating 10 and assisting with five. The owner reports 66 unique
-  critical/high CVE IDs removed from production workloads and a separate
-  build-gate improvement from 33% to a final 100% across that service scope.
-* Led a four-person team, including myself, from design through stakeholder
-  validation and handoff of AI-assisted triage across 7 payment applications.
-  Implemented a little over half of the tool, with three other engineers
-  contributing; combined code/config tracing, BigQuery, store telemetry,
-  baselines, citations, and coverage checks. The receiving team now owns and
-  actively uses it.
-* Drove JFrog OIDC adoption across 2 teams and approximately 20 repositories,
-  replacing shared Maven/Docker credentials with short-lived, job-scoped
-  tokens. Resolved a reported 1,100+ scanning findings tied to plaintext token
-  output in CI logs; findings are not distinct credentials, and scan
-  methodology is not specified here.
-* Productionized daily order reconciliation with a Kubernetes workload via
-  cdk8s, Terraform, and Spinnaker, replacing laptop scripts and database
-  tunnels. Implemented Workload Identity, least-privilege IAM, and Secret
-  Manager/External Secrets, replacing human credentials for this workflow.
-* Re-architected order reconciliation from Cloud SQL to Cloud Spanner
-  mid-migration with an in-container PGAdapter, resolved cross-project IAM
-  blockers, and used staged production validation. The owner reports 7 weekly
-  CronJob executions and estimates ~120 engineer-hours of recurring toil saved
-  annually; the timing and annualization calculation remain unvalidated.
-* Diagnosed and resolved post–cluster-rebuild service timeouts (1s failures)
-  by identifying stale node-level routing caused by NodePort usage; migrated
-  internal services to ClusterIP, eliminating node dependency and restoring
-  reliable service-to-service communication.
+* Restored blocked booking release paths through framework upgrades, container
+  hardening, and CI/CD fixes, remediating 10 services directly and assisting
+  with five. The owner reports a final 100% build-gate pass rate across that
+  scope, up from 33%.
+* Led a four-person team, including myself, through stakeholder validation and
+  handoff of AI-assisted triage for 7 payment applications. Built just over
+  half of the tool, which cites evidence from BigQuery and store telemetry and
+  is now owned and used by the receiving team.
+* Led a JFrog OIDC rollout across 2 teams and about 20 repositories, replacing
+  shared Maven and Docker credentials with short-lived, job-scoped tokens. The
+  rollout reportedly resolved 1,100+ scan findings tied to plaintext token
+  output in CI logs.
+* Moved daily internal order reconciliation from laptop scripts and database
+  tunnels to a production GKE CronJob. Deployed it with cdk8s, Terraform, and
+  Spinnaker and replaced human credentials with Workload Identity and managed
+  secrets.
+* Migrated order reconciliation from Cloud SQL to Cloud Spanner with
+  in-container PGAdapter, then fixed production sequencing and queue defects.
+  The owner reports 7 scheduled runs per week and estimates about 120
+  engineer-hours saved annually.
+* Restored internal service connectivity after a cluster rebuild by migrating
+  from NodePort to ClusterIP, removing the stale node dependency that caused
+  1-second timeouts.
 
 Software Engineer I, The Home Depot, Atlanta, GA (January 2025 - July 2026):
 * Improved scalability by deploying and validating Horizontal Pod Autoscaling

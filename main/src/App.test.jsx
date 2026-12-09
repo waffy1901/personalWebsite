@@ -1869,18 +1869,10 @@ describe("App routes", () => {
     expect(aiSummary).toContain(
       "Productionized daily order reconciliation"
     )
-    expect(aiSummary).toContain(
-      "Re-architected order reconciliation from Cloud SQL to Cloud Spanner"
-    )
-    expect(aiSummary.replace(/\s+/g, " ")).toContain(
-      "Led a four-person team, including myself, from design through stakeholder validation"
-    )
-    expect(aiSummary.replace(/\s+/g, " ")).toContain(
-      workExperiences[0].bullets[0]
-    )
-    expect(aiSummary).toMatch(
-      /Drove JFrog OIDC adoption across\s+2 teams and approximately 20 repositories/
-    )
+    const normalizedAiSummary = aiSummary.replace(/\s+/g, " ")
+    for (const bullet of workExperiences[0].bullets) {
+      expect(normalizedAiSummary).toContain(bullet)
+    }
     expect(portfolioJson.skills).toContain("Cloud Spanner")
     expect(
       portfolioJson.technicalDomains.find(
