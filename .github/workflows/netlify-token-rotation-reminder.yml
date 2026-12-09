@@ -44,6 +44,8 @@ jobs:
         with:
           script: |
             const marker = "<!-- netlify-auth-token-rotation-reminder -->";
+            // Stable GitHub.com user ID for github-actions[bot].
+            const actionsBotId = 41898282;
             const secretName = "NETLIFY_AUTH_TOKEN";
             const variableName = "NETLIFY_AUTH_TOKEN_EXPIRES_AT";
             const owner = context.repo.owner;
@@ -67,10 +69,24 @@ jobs:
                 per_page: 100,
               });
 
-              return issues
-                .filter((issue) => !issue.pull_request)
-                .filter((issue) => (issue.body || "").includes(marker))
-                .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))[0];
+              const matches = issues.filter((issue) =>
+                issue?.pull_request === undefined &&
+                Number.isSafeInteger(issue?.number) && issue.number > 0 &&
+                issue.user?.id === actionsBotId &&
+                issue.user.login === "github-actions[bot]" &&
+                issue.user.type === "Bot" &&
+                typeof issue.body === "string" && issue.body.split(/\r?\n/, 1)[0] === marker
+              );
+
+              if (matches.length > 1) {
+                const numbers = matches.map((issue) => issue.number).sort((a, b) => a - b);
+                throw new Error(
+                  `Conflicting trusted Netlify token reminder issues: ${numbers.map((number) => `#${number}`).join(", ")}. ` +
+                  "Keep the reminder marker on only the canonical issue, then rerun this workflow."
+                );
+              }
+
+              return matches[0];
             }
 
             async function upsertReminderIssue({ title, body, state }) {

@@ -85,6 +85,9 @@ jobs:
       - name: Test semantic-release workflow guards
         run: python3 scripts/test_semantic_release_workflow.py
 
+      - name: Test Netlify token reminder issue selection
+        run: node --test scripts/netlify-token-rotation-reminder.node-test.mjs
+
       - name: Check AI discovery artifacts
         run: node .codex/skills/ai-discovery-maintainer/scripts/check_ai_discovery.mjs "$GITHUB_WORKSPACE"
 
