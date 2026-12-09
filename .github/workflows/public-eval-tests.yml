@@ -1,0 +1,42 @@
+name: Public eval tests
+
+"on":
+  pull_request:
+    paths:
+      - 'evals/**'
+      - '.github/workflows/public-eval-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  public-demo:
+    name: Run public eval tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The public fixtures resolve a pinned base commit.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Run public demo tests
+        run: |
+          env -u PORTFOLIO_EVALS_PACK python3 -B - <<'PYTHON'
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("evals", pattern="test_demo.py")
+          if suite.countTestCases() == 0:
+              raise SystemExit("No public eval tests discovered in evals/test_demo.py.")
+
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful():
+              raise SystemExit(1)
+          PYTHON
