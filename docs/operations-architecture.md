@@ -39,8 +39,21 @@ is an HTTPS GET with a ten-second timeout. Do not follow redirects, accept user
 URLs, read response bodies, submit forms, or execute browser JavaScript. Measure
 elapsed monotonic time until response headers arrive, in milliseconds; label it
 **synthetic HTTP response time**, not rendering speed, user latency, or LCP.
-HTTP 2xx succeeds. Redirects, other final HTTP errors, timeouts, and transport
-errors fail. A slow successful response still counts as available.
+HTTP 2xx succeeds within the inclusive 10,000 ms deadline if the probe has not
+aborted. The elapsed time at headers governs classification even if the abort
+timer callback is delayed.
+
+| Elapsed time at HTTP 2xx headers | Result if the probe has not aborted |
+| --- | --- |
+| 9,999 ms | Success with HTTP status |
+| 10,000 ms | Success with HTTP status |
+| 10,001 ms | Timeout with null HTTP status and measured duration retained |
+
+An already aborted probe is a timeout, including when the fetch returns headers
+at the deadline. Redirects, other final HTTP errors, and transport errors remain
+distinct failure categories within the deadline. A slow successful primary still
+counts as available and reports `degraded` with reason `slow_response` in steady
+state.
 
 Schedule every five minutes on the UTC epoch grid. Persist scheduled time,
 observed time, outcome, HTTP status when available, duration, and immutable
@@ -77,10 +90,11 @@ ordered processing of completed slots are Phase 2 implementation work.
 Selectable windows are 24 hours, seven days, and thirty days. Window and enabled
 period boundaries are half-open `[start, end)`. Count only UTC grid slots in an
 enabled period. Disabled time and time before monitoring started are excluded.
-A slot becomes expected at scheduled time plus 20 seconds, allowing the bounded
-primary and confirmation workload to finish. Even an early completion in the
-current slot enters the denominator only at that deadline. Status can use that
-completed observation immediately.
+A slot becomes expected at scheduled time plus 20 seconds. This grace period
+allows for the primary and its optional confirmation, each with its own
+10-second deadline. Even an early completion in the current slot enters the
+denominator at the end of the grace period. Status can use that completed
+observation immediately.
 
 - Observed availability = successful primaries / completed primaries.
 - Coverage = completed primaries / expected enabled scheduled slots.
@@ -96,8 +110,12 @@ Before monitoring began, display "No monitoring data."
 ## Storage and migrations
 
 [0001_operations.sql](../operations/migrations/0001_operations.sql) is an additive,
-unseeded migration. Apply numbered migrations once using D1's migration ledger.
-Never edit a deployed migration or run this migration against the prototype DB.
+unseeded migration. [0002_probe_deadline.sql](../operations/migrations/0002_probe_deadline.sql)
+normalizes historical primary and confirmation successes over 10,000 ms to
+timeouts with null HTTP status. It retains their measured durations and timing
+and rejects new successes over the deadline in both tables. Apply numbered
+migrations once using D1's migration ledger. Never edit a deployed migration or
+apply the operations schema against the prototype DB.
 Store UTC instants as integer epoch milliseconds; serialize public dates as ISO
 8601 UTC. Foreign keys and checks enforce configuration ownership, unique primary
 slots, one confirmation, valid outcomes, and nonoverlapping enabled periods.

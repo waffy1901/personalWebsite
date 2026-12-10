@@ -222,7 +222,7 @@ export async function publicJwksImportWorkload(urlValue, { fetchImpl = fetch, ti
 }
 
 export async function collectorFailureWorkload({
-  fetchImpl = async () => new Response(null, { status: 503 }), timeoutMs = 10_000,
+  fetchImpl = async () => new Response(null, { status: 503 }), timeoutMs,
 } = {}) {
   const primary = await probeWorkload({ fetchImpl, timeoutMs });
   const confirmation = primary.outcome === 'success' ? null : await probeWorkload({ fetchImpl, timeoutMs });
@@ -372,7 +372,7 @@ async function runCase(caseName, env, config, sequence) {
     const fetchImpl = async (_url, { signal }) => new Promise((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(new Error('synthetic abort')), { once: true });
     });
-    return collectorFailureWorkload({ fetchImpl, timeoutMs: 10_000 });
+    return collectorFailureWorkload({ fetchImpl });
   }
   if (caseName.startsWith('metrics_')) return metricWorkload(Number(caseName.slice(8)), config.fixtures.nowMs);
   if (caseName === 'schema_batch') return schemaBatchWorkload(env.SCHEMA_DB, sequence);
