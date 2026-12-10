@@ -5,16 +5,18 @@ import { PROBE_TIMEOUT_MS } from '../src/metrics.mjs';
 export const PROBE_URL = 'https://waffy.dev/';
 
 export async function probeWorkload({ fetchImpl = fetch, clock = () => performance.now(), timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+  // Overrides may shorten the probe but must respect the storage and metrics limit.
+  const deadlineMs = timeoutMs < PROBE_TIMEOUT_MS ? timeoutMs : PROBE_TIMEOUT_MS;
   const controller = new AbortController();
   const started = clock();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), deadlineMs);
   try {
     const response = await fetchImpl(PROBE_URL, {
       method: 'GET', redirect: 'manual', signal: controller.signal,
       headers: { 'User-Agent': 'Waffy-Operations-Prototype/1.0', 'Cache-Control': 'no-cache' },
     });
     const durationMs = Math.max(0, clock() - started);
-    const timedOut = controller.signal.aborted || durationMs > timeoutMs;
+    const timedOut = controller.signal.aborted || durationMs > deadlineMs;
     clearTimeout(timer);
     // Headers are the endpoint of the measurement. Never read or store the response body.
     if (response.body) void response.body.cancel().catch(() => {});
@@ -26,7 +28,7 @@ export async function probeWorkload({ fetchImpl = fetch, clock = () => performan
     };
   } catch {
     const durationMs = Math.max(0, clock() - started);
-    const outcome = controller.signal.aborted || durationMs > timeoutMs ? 'timeout' : 'network_error';
+    const outcome = controller.signal.aborted || durationMs > deadlineMs ? 'timeout' : 'network_error';
     return { outcome, httpStatus: null, durationMs };
   } finally {
     clearTimeout(timer);

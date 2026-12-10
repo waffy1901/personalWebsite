@@ -42,12 +42,14 @@ test('body disposal cannot stall a completed header measurement', async () => {
 
 test('delayed abort keeps the elapsed header deadline authoritative', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  for (const [elapsedMs, status, outcome, httpStatus] of [
+  for (const [elapsedMs, status, outcome, httpStatus, timeoutMs] of [
     [9_999, 200, 'success', 200],
     [10_000, 200, 'success', 200],
     [10_001, 200, 'timeout', null],
     [10_001, 302, 'timeout', null],
     [10_001, 503, 'timeout', null],
+    [10_001, 200, 'timeout', null, 11_000],
+    [2, 200, 'timeout', null, 1],
   ]) {
     const started = 23;
     let time = started;
@@ -55,6 +57,7 @@ test('delayed abort keeps the elapsed header deadline authoritative', async (t) 
     let cancelled = false;
     const result = await probeWorkload({
       clock: () => time,
+      timeoutMs,
       fetchImpl: async (_url, { signal }) => {
         time = started + elapsedMs;
         probeSignal = signal;
@@ -69,16 +72,24 @@ test('delayed abort keeps the elapsed header deadline authoritative', async (t) 
 
 test('response at the deadline after the abort timer fired is a timeout', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let time = 0;
-  const result = probeWorkload({
-    clock: () => time,
-    fetchImpl: async (_url, { signal }) => new Promise((resolve) => {
-      signal.addEventListener('abort', () => resolve(new Response(null, { status: 200 })), { once: true });
-    }),
-  });
-  time = PROBE_TIMEOUT_MS;
-  t.mock.timers.tick(PROBE_TIMEOUT_MS);
-  assert.deepEqual(await result, { outcome: 'timeout', httpStatus: null, durationMs: PROBE_TIMEOUT_MS });
+  for (const [timeoutMs, deadlineMs] of [[undefined, PROBE_TIMEOUT_MS], [11_000, PROBE_TIMEOUT_MS], [1, 1]]) {
+    let time = 0;
+    let probeSignal;
+    const result = probeWorkload({
+      clock: () => time,
+      timeoutMs,
+      fetchImpl: async (_url, { signal }) => new Promise((resolve) => {
+        probeSignal = signal;
+        signal.addEventListener('abort', () => resolve(new Response(null, { status: 200 })), { once: true });
+      }),
+    });
+    time = deadlineMs;
+    t.mock.timers.tick(deadlineMs - 1);
+    assert.equal(probeSignal.aborted, false);
+    t.mock.timers.tick(1);
+    assert.equal(probeSignal.aborted, true);
+    assert.deepEqual(await result, { outcome: 'timeout', httpStatus: null, durationMs: deadlineMs });
+  }
 });
 
 test('timeout and transport errors are distinct from HTTP failures', async () => {
