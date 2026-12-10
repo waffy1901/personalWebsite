@@ -247,6 +247,24 @@ function Home() {
             <p className="text-lg leading-relaxed text-slate-600">
               {profile.intro}
             </p>
+            <div className="border-t border-slate-300 pt-5 lg:col-span-2">
+              <h3 className="text-lg font-black text-[#0B1220]">How I build</h3>
+              <ul role="list" className="mt-3 grid gap-4 sm:grid-cols-2">
+                {homeContent.engineeringPrinciples.map(({ title, detail, linkLabel, to }) => (
+                  <li key={to} className="min-w-0">
+                    <p className="font-bold text-[#0B1220]">{title}</p>
+                    <p className="mt-1 text-sm leading-relaxed text-slate-600">{detail}</p>
+                    <Link
+                      to={to}
+                      {...createRouteIntentHandlers(to)}
+                      className="mt-2 inline-block max-w-full rounded-sm text-sm font-bold text-[#1D4ED8] underline underline-offset-4 wrap-break-word focus:outline-hidden focus:ring-2 focus:ring-[#2563EB] focus:ring-offset-2"
+                    >
+                      {linkLabel}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         </PageContainer>
       </section>
