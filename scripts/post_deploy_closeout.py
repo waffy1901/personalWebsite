@@ -5,6 +5,7 @@ import base64
 import copy
 from datetime import datetime, timezone, timedelta
 import hashlib
+from http.client import HTTPException
 import importlib.util
 import json
 import os
@@ -580,6 +581,27 @@ def pull_prose(body):
     return "".join(fragments)
 
 
+def is_issue_reference(api, number):
+    try:
+        item = api.get(f"issues/{number}")
+    except (Pending, ValueError, OSError, HTTPException):
+        raise Pending(
+            f"GitHub lookup failed for Refs #{number}. Retry the check or use the verified full GitHub URL."
+        ) from None
+
+    error = f"Ambiguous GitHub identity for Refs #{number}. Verify the target and use its full GitHub URL."
+    require(isinstance(item, dict) and type(item.get("number")) is int and item["number"] == number, error)
+    repo_url = f"https://github.com/{REPO}"
+    if "pull_request" not in item:
+        require(item.get("html_url") == f"{repo_url}/issues/{number}", error)
+        return True
+    pull = item["pull_request"]
+    pull_url = f"{repo_url}/pull/{number}"
+    require(item.get("html_url") == pull_url and isinstance(pull, dict) and pull.get("html_url") == pull_url
+            and pull.get("url") == f"https://api.github.com/repos/{REPO}/pulls/{number}", error)
+    return False
+
+
 def pull_preparation(api, body, files, sha, same_repository):
     """Interpret a PR's declared issue targets and select at most one contract."""
     require(body is None or isinstance(body, str), "PR body unavailable")
@@ -587,12 +609,17 @@ def pull_preparation(api, body, files, sha, same_repository):
     try:
         require(not CLOSING_REFERENCE.search(prose),
                 "replace GitHub closing keywords with Refs #N so merge cannot close an issue")
-        raw_numbers = ISSUE_URL.findall(prose)
+        issue_urls = ISSUE_URL.findall(prose)
+        short_refs = []
         for match in REFERENCES.finditer(prose):
-            raw_numbers.extend(re.findall(r"#([0-9]+)", match[1]))
-        require(all(re.fullmatch(r"[1-9][0-9]{0,9}", n) and int(n) <= 2147483647 for n in raw_numbers),
+            short_refs.extend(re.findall(r"#([0-9]+)", match[1]))
+        require(all(re.fullmatch(r"[1-9][0-9]{0,9}", n) and int(n) <= 2147483647 for n in issue_urls + short_refs),
                 "invalid issue number in PR body")
-        issues = sorted({int(n) for n in raw_numbers})
+        issue_numbers = {int(n) for n in issue_urls}
+        for number in sorted({int(ref) for ref in short_refs}):
+            if is_issue_reference(api, number):
+                issue_numbers.add(number)
+        issues = sorted(issue_numbers)
         manual = MANUAL_DISPOSITION.findall(prose)
         require(len(manual) <= 1, "use one Manual closeout: <reason> line")
         if manual:

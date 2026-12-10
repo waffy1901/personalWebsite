@@ -18,11 +18,13 @@ release, deploy, remediate, or close another issue. Manual closeout retains the
 ## Preparing an implementation PR
 
 For issue work, add `Refs #N` to the PR body. A direct URL to an issue in this
-repository also declares that issue. Use non-closing references so merging cannot
-bypass deployment validation. Bare numbers, PR links, and links to other
-repositories do not declare a closeout target. Put the declaration in the PR's
-own prose. The check ignores examples in code spans, fenced code, comments,
-and blockquotes.
+repository also declares that issue. The check resolves short references through
+GitHub and treats confirmed pull requests like PR links. If a short reference
+cannot be resolved, use the verified full GitHub URL or retry the check. Use
+non-closing references so merging cannot bypass deployment validation. Bare
+numbers, PR links, and links to other repositories do not declare a closeout
+target. Put the declaration in the PR's own prose. The check ignores examples
+in code spans, fenced code, comments, and blockquotes.
 
 - For automatic closeout, declare exactly one issue and add or modify its
   `.github/closeout/issue-N.json` in the same-repository PR. Read the current

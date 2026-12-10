@@ -31,6 +31,12 @@ def issue_comment(comment_id, body, author_id=c.BOT_ID):
             "html_url": f"https://github.com/{c.REPO}/issues/123#issuecomment-{comment_id}"}
 
 
+def pull_reference(number):
+    html_url = f"https://github.com/{c.REPO}/pull/{number}"
+    return {"number": number, "html_url": html_url,
+            "pull_request": {"html_url": html_url, "url": f"https://api.github.com/repos/{c.REPO}/pulls/{number}"}}
+
+
 def contract():
     return {"version": 1, "issue": 123, "body_sha256": c.digest(BODY),
             "evidence_needed": ["Source", "Local checks", "Production HTTP"],
@@ -81,6 +87,9 @@ class FakeAPI:
         self.issue_value = {"id": "issue", "number": 123, "url": f"https://github.com/{c.REPO}/issues/123", "body": BODY,
                             "title": "Keep title", "state": "OPEN", "stateReason": None, "locked": False,
                             "milestone": {"id": "milestone", "title": "Keep milestone"}, "assignees": ["alice", "waffy1901"], "labels": ["bug", "seo"]}
+        self.reference_values = {f"issues/{number}": {"number": number, "html_url": f"https://github.com/{c.REPO}/issues/{number}"}
+                                 for number in (124, 340)}
+        self.reference_values["issues/366"] = pull_reference(366)
         self.project_value = project()
         self.comment_values = []
         self.writes, self.reads = [], []
@@ -110,7 +119,12 @@ class FakeAPI:
                     "full_name": self.pr["headRepository"]["nameWithOwner"]}},
             })
         if path == "issues/123":
-            return self.read("read-only issue", {**self.issue_value, "html_url": self.issue_value["url"]})
+            return self.read(path, {**self.issue_value, "html_url": self.issue_value["url"]})
+        if path in self.reference_values:
+            return self.read(path, self.reference_values[path])
+        if re.fullmatch(r"issues/[0-9]+", path):
+            self.read(path, None)
+            raise c.Pending("API GET failed with HTTP 404")
         raise AssertionError(path)
 
     def pages(self, path, key=None):
@@ -196,6 +210,7 @@ class CloseoutTests(unittest.TestCase):
         self.assertEqual([], self.api.writes)
 
     def test_happy_path_preserves_metadata_and_extra_fields(self):
+        self.api.pr["body"] = "Refs #123, #366"
         issue, project_before = copy.deepcopy(self.api.issue_value), copy.deepcopy(self.api.project_value)
         result = self.run_closeout()
         self.assertEqual("verified", result["status"])
@@ -325,17 +340,24 @@ class CloseoutTests(unittest.TestCase):
         self.api.files[0]["filename"] = "unrelated.json"
         self.assert_pending_without_writes()
 
-    def test_manual_and_issue_free_merges_stop_before_provider_or_issue_reads(self):
-        for body, status in (("Refs #340.\nManual closeout: Owner review and browser evidence.", "manual"),
-                             ("Dependency release notes mention https://github.com/upstream/lib/pull/340.", "no_issue")):
-            with self.subTest(status=status):
+    def test_manual_and_issue_free_merges_stop_before_deployment_or_closeout_reads(self):
+        for body, status, lookups in (
+            ("Refs #340, #366.\nManual closeout: Owner review and browser evidence.", "manual", ["issues/340", "issues/366"]),
+            ("Refs #366.", "no_issue", ["issues/366"]),
+            (f"See https://github.com/{c.REPO}/pull/366.", "no_issue", []),
+            ("Dependency release notes mention https://github.com/upstream/lib/pull/340.", "no_issue", []),
+        ):
+            with self.subTest(body=body):
                 self.api = FakeAPI()
+                self.report = {}
                 self.api.pr["body"] = body
                 self.api.files[0]["filename"] = "unrelated.json"
                 result = self.run_closeout()
                 self.assertEqual(status, result["status"])
+                self.assertEqual([340] if status == "manual" else [], result.get("issues", []))
+                self.assertEqual(lookups, [read for read in self.api.reads if read.startswith("issues/")])
                 self.assertFalse(self.api.writes)
-                self.assertTrue({"issue", "project", "site", "releases"}.isdisjoint(self.api.reads))
+                self.assertTrue({"issue", "project", "site", "releases", "tag", "comments"}.isdisjoint(self.api.reads))
 
     def test_manually_closed_issue_is_never_reclosed(self):
         self.api.issue_value["state"] = "CLOSED"
@@ -551,21 +573,75 @@ class PreparationTests(unittest.TestCase):
     def remove_contract(self):
         self.api.files[0]["filename"] = "unrelated.json"
 
-    def test_pr_346_without_changed_contract_fails_preflight(self):
-        self.api.pr["body"] = "Final phrasing awaits owner review. Refs #340."
+    def test_issue_reference_without_disposition_fails_preflight(self):
         self.remove_contract()
-        with self.assertRaisesRegex(c.NotPrepared, "needs one changed contract"):
-            c.preflight(self.api, self.event)
+        for body in ("Final phrasing awaits owner review. Refs #340.", "Refs #340, #366."):
+            with self.subTest(body=body):
+                self.api.pr["body"] = body
+                with self.assertRaisesRegex(c.NotPrepared, "needs one changed contract"):
+                    c.preflight(self.api, self.event)
         self.assertFalse(self.api.writes)
 
-    def test_manual_disposition_on_body_edit_does_not_read_issue(self):
+    def test_manual_disposition_on_body_edit_reads_only_pr_and_reference(self):
         self.event["action"] = "edited"
         self.api.pr["body"] = ("Refs #340\n\n"
                                "Manual closeout: Owner must approve the wording and browser evidence.")
         self.remove_contract()
         self.assertEqual(("manual", [340]), c.preflight(self.api, self.event))
-        self.assertNotIn("read-only issue", self.api.reads)
+        self.assertEqual(["pr", "files", "issues/340", "pr"], self.api.reads)
         self.assertFalse(self.api.writes)
+
+    def test_short_and_full_pr_references_allow_preflight(self):
+        self.remove_contract()
+        for body, lookups in (
+            (f"Refs #366, #366 and {c.REPO}#366.", ["issues/366"]),
+            (f"See https://github.com/{c.REPO}/pull/366.", []),
+        ):
+            with self.subTest(body=body):
+                self.api.reads.clear()
+                self.api.pr["body"] = body
+                self.assertEqual(("no_issue", []), c.preflight(self.api, self.event))
+                self.assertEqual(["pr", "files", *lookups, "pr"], self.api.reads)
+                self.assertFalse(self.api.writes)
+
+    def test_full_issue_url_still_declares_issue_without_short_lookup(self):
+        self.remove_contract()
+        self.api.pr["body"] = f"See https://github.com/{c.REPO}/issues/340."
+        with self.assertRaisesRegex(c.NotPrepared, "needs one changed contract"):
+            c.preflight(self.api, self.event)
+        self.assertEqual(["pr", "files"], self.api.reads)
+
+    def test_unavailable_short_reference_fails_even_with_known_issue(self):
+        self.remove_contract()
+        self.api.pr["body"] = "Refs #340, #999.\nManual closeout: Owner review."
+        with self.assertRaisesRegex(c.NotPrepared, r"^GitHub lookup failed for Refs #999\. Retry the check"):
+            c.preflight(self.api, self.event)
+        self.assertEqual(["pr", "files", "issues/340", "issues/999"], self.api.reads)
+        self.assertFalse(self.api.writes)
+
+    def test_ambiguous_short_ref_identity_fails_preflight(self):
+        self.remove_contract()
+        self.api.pr["body"] = "Refs #366."
+        pull = pull_reference(366)
+        issue_url = f"https://github.com/{c.REPO}/issues/366"
+        for response in (
+            None,
+            pull_reference(367),
+            {**pull, "number": "366"},
+            {**pull, "html_url": "https://github.com/foreign/repo/pull/366"},
+            {**pull, "html_url": issue_url},
+            {"number": 366, "html_url": pull["html_url"]},
+            {"number": 366, "html_url": issue_url, "pull_request": None},
+            {**pull, "pull_request": {**pull["pull_request"], "html_url": pull_reference(367)["html_url"]}},
+            {**pull, "pull_request": {**pull["pull_request"], "url": "https://example.test/not-a-pr"}},
+        ):
+            with self.subTest(response=response):
+                self.api.reads.clear()
+                self.api.reference_values["issues/366"] = response
+                with self.assertRaisesRegex(c.NotPrepared, r"^Ambiguous GitHub identity for Refs #366\."):
+                    c.preflight(self.api, self.event)
+                self.assertEqual(["pr", "files", "issues/366"], self.api.reads)
+                self.assertFalse(self.api.writes)
 
     def test_issue_free_maintenance_and_dependabot_bodies(self):
         self.remove_contract()
@@ -606,11 +682,11 @@ class PreparationTests(unittest.TestCase):
         self.api.pr["body"] += "\nManual closeout: Owner must review enlarged text."
         self.assertEqual(("manual", [340]), c.preflight(self.api, self.event))
 
-    def test_automatic_uses_current_issue_body_and_head_sha(self):
-        self.api.pr["body"] = f"Refs #{123}. See https://github.com/{c.REPO}/issues/123."
+    def test_mixed_automatic_uses_current_issue_body_and_head_sha(self):
+        self.api.pr["body"] = f"Refs #123, #366. See https://github.com/{c.REPO}/issues/123."
         self.assertEqual(("automatic", [123]), c.preflight(self.api, self.event))
         self.assertEqual(SHA, self.api.assert_sha)
-        self.assertIn("read-only issue", self.api.reads)
+        self.assertEqual(["pr", "files", "issues/123", "issues/366", "issues/123", "pr"], self.api.reads)
         self.api.issue_value["body"] += "A new criterion."
         with self.assertRaisesRegex(c.Pending, "body/criteria changed"):
             c.preflight(self.api, self.event)
@@ -626,6 +702,7 @@ class PreparationTests(unittest.TestCase):
         for body, files, reason in (
             ("Refs #123, #124", [contract_file], "sole PR issue"),
             ("Refs #124", [contract_file], "sole PR issue"),
+            ("Refs #366", [contract_file], "sole PR issue"),
             ("Refs #123", [contract_file, {"filename": ".github/closeout/issue-124.json", "status": "added"}], "exactly one"),
             ("Refs #123", [{**contract_file, "status": "removed"}], "added/modified"),
             ("Refs #123", [{"filename": "renamed.json", "previous_filename": contract_file["filename"], "status": "renamed"}], "added/modified"),
@@ -633,7 +710,9 @@ class PreparationTests(unittest.TestCase):
             ("Refs #123\nManual closeout: Owner review\nManual closeout: Browser evidence", [], "use one"),
             ("Refs #123\nManual closeout: Owner review", [contract_file], "choose one"),
             ("Manual closeout: Owner review", [], "requires an issue reference"),
+            ("Refs #366\nManual closeout: Owner review", [], "requires an issue reference"),
             ("Closes #123", [], "closing keywords"),
+            ("Closes #366", [], "closing keywords"),
         ):
             with self.subTest(body=body, reason=reason):
                 with self.assertRaisesRegex(c.NotPrepared, reason):
@@ -658,7 +737,7 @@ class PreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(c.Pending, "head changed"):
             c.preflight(self.api, self.event)
         self.event["pull_request"]["head"]["sha"] = SHA
-        self.api.hook = lambda method, api: api.pr.update(body="Refs #340") if method == "read-only issue" else None
+        self.api.hook = lambda method, api: api.pr.update(body="Refs #340") if method == "issues/123" else None
         with self.assertRaisesRegex(c.Pending, "PR changed during"):
             c.preflight(self.api, self.event)
 
@@ -691,10 +770,11 @@ class PreparationTests(unittest.TestCase):
             summary_path = Path(directory) / "summary"
             env = {"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_REPOSITORY": c.REPO,
                    "GITHUB_STEP_SUMMARY": str(summary_path)}
-            for body, status, expected_exit, annotation in (
-                ("Final phrasing awaits owner review. Refs #340.", "not_prepared", 1, "::error::"),
-                ("Refs #340\nManual closeout: Owner and browser review.", "manual", 0, ""),
-                ("Routine maintenance.", "no_issue", 0, ""),
+            for body, status, expected_exit, annotation, reason in (
+                ("Final phrasing awaits owner review. Refs #340.", "not_prepared", 1, "::error::", "needs one changed contract"),
+                ("Refs #999.", "not_prepared", 1, "::error::", "GitHub lookup failed for Refs #999"),
+                ("Refs #340\nManual closeout: Owner and browser review.", "manual", 0, "", "Manual follow-up"),
+                ("Refs #366.", "no_issue", 0, "", "No closeout issue declared"),
             ):
                 api = FakeAPI()
                 api.pr["body"] = body
@@ -711,8 +791,11 @@ class PreparationTests(unittest.TestCase):
                     self.assertEqual([], report["writes_attempted"])
                     self.assertEqual(api.pr["url"], report["pull_request"])
                     self.assertTrue(output.getvalue().startswith(f"{annotation}Post-deploy closeout: {status}."))
+                    self.assertIn(reason, output.getvalue())
+                    self.assertNotIn("HTTP 404", output.getvalue())
                     self.assertIn(f"Post-deploy closeout: {status}.", summary_path.read_text())
                     self.assertFalse(api.writes)
+                    self.assertTrue({"issue", "project", "site", "releases", "tag", "comments"}.isdisjoint(api.reads))
 
 
 class DataAndPaginationTests(unittest.TestCase):
@@ -779,6 +862,7 @@ class DataAndPaginationTests(unittest.TestCase):
 
     def test_associated_pr_uses_graphql_merge_oid_with_repo_credential(self):
         api, fixture = self.api(), FakeAPI()
+        fixture.pr["body"] = "Refs #123, #366"
         repo_path = f"/repos/{c.REPO}"
         associated_path = f"{repo_path}/commits/{SHA}/pulls?per_page=100"
         files_path = f"{repo_path}/pulls/456/files?per_page=100"
@@ -798,6 +882,8 @@ class DataAndPaginationTests(unittest.TestCase):
                 return [{"number": 456}], {}
             if path == files_path:
                 return fixture.files, {}
+            if path in (f"{repo_path}/issues/123", f"{repo_path}/issues/366"):
+                return fixture.get(path.removeprefix(f"{repo_path}/")), {}
             if path == contract_path:
                 encoded = base64.b64encode(json.dumps(fixture.contract).encode()).decode()
                 return {"type": "file", "encoding": "base64", "content": encoded}, {}
@@ -808,7 +894,8 @@ class DataAndPaginationTests(unittest.TestCase):
         files = c.pull_files(api, pr["number"], pr["changedFiles"])
         self.assertEqual(("automatic", [123], fixture.contract), c.pull_preparation(api, pr["body"], files, SHA, True))
         self.assertEqual([("GET", associated_path), ("POST", "/graphql"),
-                          ("GET", files_path), ("GET", contract_path)], calls)
+                          ("GET", files_path), ("GET", f"{repo_path}/issues/123"),
+                          ("GET", f"{repo_path}/issues/366"), ("GET", contract_path)], calls)
 
     def test_graphql_pagination_all_pages_and_incomplete_cursor(self):
         api = self.api()
