@@ -1,27 +1,33 @@
 // Disposable staging workload only. Never import this module into the production Worker.
 // It has no public API or management handler and requires a separate scratch D1 binding.
+import { PROBE_TIMEOUT_MS } from '../src/metrics.mjs';
+
 export const PROBE_URL = 'https://waffy.dev/';
 
-export async function probeWorkload({ fetchImpl = fetch, clock = () => performance.now(), timeoutMs = 10000 } = {}) {
+export async function probeWorkload({ fetchImpl = fetch, clock = () => performance.now(), timeoutMs = PROBE_TIMEOUT_MS } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = clock();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(PROBE_URL, {
       method: 'GET', redirect: 'manual', signal: controller.signal,
       headers: { 'User-Agent': 'Waffy-Operations-Prototype/1.0', 'Cache-Control': 'no-cache' },
     });
     const durationMs = Math.max(0, clock() - started);
+    const timedOut = controller.signal.aborted || durationMs > timeoutMs;
     clearTimeout(timer);
     // Headers are the endpoint of the measurement. Never read or store the response body.
     if (response.body) void response.body.cancel().catch(() => {});
+    if (timedOut) return { outcome: 'timeout', httpStatus: null, durationMs };
     return {
       outcome: response.status >= 200 && response.status < 300 ? 'success'
         : response.status >= 300 && response.status < 400 ? 'redirect_error' : 'http_error',
       httpStatus: response.status, durationMs,
     };
   } catch {
-    return { outcome: controller.signal.aborted ? 'timeout' : 'network_error', httpStatus: null, durationMs: Math.max(0, clock() - started) };
+    const durationMs = Math.max(0, clock() - started);
+    const outcome = controller.signal.aborted || durationMs > timeoutMs ? 'timeout' : 'network_error';
+    return { outcome, httpStatus: null, durationMs };
   } finally {
     clearTimeout(timer);
   }

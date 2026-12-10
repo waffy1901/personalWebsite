@@ -12,11 +12,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 DAY = 86400000
+SLOT = 300000
 
 
-def migrate(db):
+def migrate(db, *, through=None):
     db.execute("CREATE TABLE IF NOT EXISTS test_migrations (name TEXT PRIMARY KEY, digest TEXT NOT NULL)")
     for path in sorted((ROOT / "migrations").glob("*.sql")):
+        if through is not None and path.name > through:
+            break
         sql = path.read_text()
         digest = hashlib.sha256(sql.encode()).hexdigest()
         existing = db.execute("SELECT digest FROM test_migrations WHERE name = ?", (path.name,)).fetchone()
@@ -24,9 +27,14 @@ def migrate(db):
             if existing[0] != digest:
                 raise ValueError("Previously applied migration changed")
             continue
-        db.executescript(sql)
-        db.execute("INSERT INTO test_migrations VALUES (?, ?)", (path.name, digest))
-        db.commit()
+        # D1 applies each migration as a unit. Include the local ledger write.
+        try:
+            db.executescript("BEGIN;\n" + sql)
+            db.execute("INSERT INTO test_migrations VALUES (?, ?)", (path.name, digest))
+            db.commit()
+        except sqlite3.Error:
+            db.rollback()
+            raise
 
 
 def retention_statements():
@@ -36,24 +44,86 @@ def retention_statements():
     ], cwd=ROOT, text=True))
 
 
+def collect_deadline_fixtures():
+    return json.loads(subprocess.check_output([
+        'node', '--input-type=module', '-e', """
+          import { probeWorkload } from './prototype/worker.mjs';
+          const probes = [];
+          for (const [status, elapsedMs] of [[200, 9_999], [200, 10_000], [200, 10_001], [503, 100]]) {
+            let now = 10;
+            const { outcome, httpStatus, durationMs } = await probeWorkload({
+              clock: () => now,
+              fetchImpl: async () => {
+                now += elapsedMs;
+                return new Response(null, { status });
+              },
+            });
+            probes.push([outcome, httpStatus, durationMs]);
+          }
+          console.log(JSON.stringify(probes));
+        """,
+    ], cwd=ROOT, text=True))
+
+
+def summarize_deadline_slots(db):
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    observations = [dict(row) for row in cursor.execute("""
+      SELECT scheduled_at_ms AS scheduledAtMs, observed_at_ms AS completedAtMs,
+        CASE WHEN outcome = 'success' THEN 'success' ELSE 'failure' END AS outcome,
+        duration_ms AS latencyMs, 'primary' AS kind
+      FROM observations
+      UNION ALL
+      SELECT scheduled_at_ms, observed_at_ms,
+        CASE WHEN outcome = 'success' THEN 'success' ELSE 'failure' END,
+        duration_ms, 'confirmation'
+      FROM confirmation_observations
+      ORDER BY scheduledAtMs
+    """)]
+    return json.loads(subprocess.check_output([
+        'node', '--input-type=module', '-e', """
+          import { readFileSync } from 'node:fs';
+          import { calculateAvailability, calculateStatus } from './src/metrics.mjs';
+          const observations = JSON.parse(readFileSync(0, 'utf8'));
+          const primaries = observations.filter(({ kind }) => kind === 'primary');
+          const enabledPeriods = [{ startMs: 0, endMs: null }];
+          const summaries = [observations, primaries].map((sample) => primaries.map(({ scheduledAtMs: startMs }) => {
+            const nowMs = startMs + 25_000;
+            const inputs = { observations: sample.filter((row) => row.scheduledAtMs <= startMs), enabledPeriods, nowMs };
+            return {
+              availability: calculateAvailability({ ...inputs, window: { startMs, endMs: nowMs } }),
+              status: calculateStatus(inputs),
+            };
+          }));
+          console.log(JSON.stringify(summaries));
+        """,
+    ], cwd=ROOT, text=True, input=json.dumps(observations)))
+
+
 class MigrationsTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / "operations.sqlite"
-        self.db = sqlite3.connect(self.path)
-        self.db.execute("PRAGMA foreign_keys = ON")
-        migrate(self.db)
-        self.db.execute("INSERT INTO services VALUES ('portfolio', 'Portfolio', 0)")
-        self.db.execute("INSERT INTO service_configs (service_id, version, target_key, created_at_ms) VALUES ('portfolio', 1, 'portfolio', 0)")
-        self.db.execute("INSERT INTO monitoring_periods VALUES ('initial', 'portfolio', 1, 0, NULL)")
+        self.db = self.create_database()
+
+    def create_database(self, *, through=None):
+        db = sqlite3.connect(self.path)
+        db.execute("PRAGMA foreign_keys = ON")
+        migrate(db, through=through)
+        db.execute("INSERT INTO services VALUES ('portfolio', 'Portfolio', 0)")
+        db.execute("INSERT INTO service_configs (service_id, version, target_key, created_at_ms) VALUES ('portfolio', 1, 'portfolio', 0)")
+        db.execute("INSERT INTO monitoring_periods VALUES ('initial', 'portfolio', 1, 0, NULL)")
+        return db
 
     def tearDown(self):
         self.db.close()
         self.temp.cleanup()
 
-    def observation(self, slot=0, outcome="success", status=200, run_id="run-1"):
-        self.db.execute("INSERT INTO collector_runs VALUES (?, 'portfolio', 1, ?, ?, ?, 'completed', NULL)", (run_id, slot, slot, slot + 100))
-        self.db.execute("INSERT INTO observations VALUES ('portfolio', ?, 1, ?, ?, ?, ?, 100)", (slot, run_id, slot + 100, outcome, status))
+    def observation(self, slot=0, outcome="success", status=200, run_id="run-1", *, duration_ms=100, observed_after_ms=100):
+        observed_at_ms = slot + observed_after_ms
+        self.db.execute("INSERT INTO collector_runs VALUES (?, 'portfolio', 1, ?, ?, ?, 'completed', NULL)", (run_id, slot, slot, observed_at_ms))
+        self.db.execute("INSERT INTO observations VALUES ('portfolio', ?, 1, ?, ?, ?, ?, ?)",
+                        (slot, run_id, observed_at_ms, outcome, status, duration_ms))
 
     def rejects(self, sql, bindings=()):
         with self.assertRaises(sqlite3.IntegrityError):
@@ -73,6 +143,96 @@ class MigrationsTest(unittest.TestCase):
     def test_no_observations_are_seeded_by_migration(self):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 0)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM public_summaries").fetchone()[0], 0)
+
+    def test_deadline_guard_for_both_tables(self):
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "probe deadline"):
+            self.observation(duration_ms=10001)
+        self.observation(outcome='http_error', status=503, run_id='failed-primary')
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "probe deadline"):
+            self.db.execute("INSERT INTO confirmation_observations VALUES ('portfolio', 0, 10101, 'success', 200, 10001)")
+
+    def test_stored_deadline_results_feed_both_metrics(self):
+        before_deadline, at_deadline, after_deadline, http_error = collect_deadline_fixtures()
+        cases = [
+            (before_deadline, None),
+            (at_deadline, None),
+            (after_deadline, before_deadline),
+            (http_error, at_deadline),
+            (http_error, after_deadline),
+        ]
+        for index, ((outcome, status, duration), confirmation) in enumerate(cases):
+            slot = index * SLOT
+            self.observation(slot, outcome, status, f'run-{index}', duration_ms=duration, observed_after_ms=duration)
+            if confirmation:
+                retry_duration = confirmation[2]
+                self.db.execute("INSERT INTO confirmation_observations VALUES ('portfolio', ?, ?, ?, ?, ?)",
+                                (slot, slot + duration + retry_duration, *confirmation))
+        self.db.commit()
+        self.db.close()
+        self.db = sqlite3.connect(self.path)
+        self.db.execute("PRAGMA foreign_keys = ON")
+        with_confirmations, primary_only = summarize_deadline_slots(self.db)
+        self.assertEqual(with_confirmations, primary_only)
+        self.assertEqual([(slot['status']['state'], slot['status']['reason']) for slot in with_confirmations], [
+            ('degraded', 'slow_response'), ('degraded', 'slow_response'), ('degraded', 'first_failure'),
+            ('down', 'consecutive_failures'), ('down', 'consecutive_failures'),
+        ])
+        for index, summary in enumerate(with_confirmations):
+            availability = summary['availability']
+            success = int(index < 2)
+            self.assertEqual(availability['successfulPrimary'], success)
+            self.assertEqual(availability['completedPrimary'], 1)
+            self.assertEqual(availability['expectedPrimary'], 1)
+            self.assertEqual(availability['availabilityPercent'], 100 * success)
+            self.assertEqual(summary['status']['lastLatencyMs'], cases[index][0][2])
+
+    def test_deadline_upgrade_from_0001_repairs_history_atomically(self):
+        self.db.close()
+        self.path = self.path.with_name('operations-v1.sqlite')
+        self.db = self.create_database(through='0001_operations.sql')
+        self.observation(status=204, duration_ms=10000.25, observed_after_ms=10001)
+        self.observation(SLOT, 'http_error', 503, 'run-2', duration_ms=10001, observed_after_ms=10001)
+        self.observation(2 * SLOT, 'timeout', None, 'run-3', duration_ms=10000, observed_after_ms=10000)
+        self.observation(3 * SLOT, 'success', 200, 'run-4', duration_ms=10000, observed_after_ms=10000)
+        self.db.executemany("INSERT INTO confirmation_observations VALUES ('portfolio', ?, ?, 'success', ?, ?)", [
+            (SLOT, SLOT + 20002, 200, 10001),
+            (2 * SLOT, 2 * SLOT + 20000, 204, 10000),
+        ])
+        self.db.commit()
+
+        primary_sql = "SELECT * FROM observations ORDER BY scheduled_at_ms"
+        confirmation_sql = "SELECT * FROM confirmation_observations ORDER BY scheduled_at_ms"
+        original_primary = self.db.execute(primary_sql).fetchall()
+        original_confirmations = self.db.execute(confirmation_sql).fetchall()
+        self.db.executescript("""
+          CREATE TRIGGER fail_migration_ledger BEFORE INSERT ON test_migrations BEGIN
+            SELECT RAISE(ABORT, 'simulated ledger failure');
+          END;
+        """)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "simulated ledger failure"):
+            migrate(self.db)
+        self.assertEqual(self.db.execute(primary_sql).fetchall(), original_primary)
+        self.assertEqual(self.db.execute(confirmation_sql).fetchall(), original_confirmations)
+        self.assertEqual(self.db.execute("SELECT name FROM test_migrations").fetchall(), [('0001_operations.sql',)])
+        self.db.execute("DROP TRIGGER fail_migration_ledger")
+
+        migrate(self.db)
+        self.db.close()
+        self.db = sqlite3.connect(self.path)
+        self.db.execute("PRAGMA foreign_keys = ON")
+        migrate(self.db)
+        self.assertEqual(self.db.execute(primary_sql).fetchall(), [
+            ('portfolio', 0, 1, 'run-1', 10001, 'timeout', None, 10000.25), *original_primary[1:],
+        ])
+        self.assertEqual(self.db.execute(confirmation_sql).fetchall(), [
+            ('portfolio', SLOT, SLOT + 20002, 'timeout', None, 10001), original_confirmations[1],
+        ])
+        self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.rejects("UPDATE observations SET duration_ms = 10000 WHERE scheduled_at_ms = 0")
+        self.rejects("UPDATE confirmation_observations SET duration_ms = 10000")
+        self.rejects("DELETE FROM observations WHERE scheduled_at_ms = ?", (SLOT,))
+        self.rejects("DELETE FROM collector_runs WHERE id = 'run-1'")
 
     def test_state_checkpoint_is_private_durable_and_period_scoped(self):
         self.db.execute("INSERT INTO service_state_checkpoints VALUES ('portfolio', 0, 300000, 1, 2, 0, 300100)")

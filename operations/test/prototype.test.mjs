@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, { PROBE_URL, probeWorkload, signatureWorkload, databaseWorkload } from '../prototype/worker.mjs';
 import { signatureFixture } from '../scripts/prototype-fixtures.mjs';
+import { PROBE_TIMEOUT_MS } from '../src/metrics.mjs';
 import { retentionStatements, CLEANUP_BATCH_SIZE } from '../src/retention.mjs';
 
 test('prototype has no public or management endpoint and is disabled by default', async () => {
@@ -39,6 +40,47 @@ test('body disposal cannot stall a completed header measurement', async () => {
   assert.equal(result.outcome, 'success');
 });
 
+test('delayed abort keeps the elapsed header deadline authoritative', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [elapsedMs, status, outcome, httpStatus] of [
+    [9_999, 200, 'success', 200],
+    [10_000, 200, 'success', 200],
+    [10_001, 200, 'timeout', null],
+    [10_001, 302, 'timeout', null],
+    [10_001, 503, 'timeout', null],
+  ]) {
+    const started = 23;
+    let time = started;
+    let probeSignal;
+    let cancelled = false;
+    const result = await probeWorkload({
+      clock: () => time,
+      fetchImpl: async (_url, { signal }) => {
+        time = started + elapsedMs;
+        probeSignal = signal;
+        return { status, body: { cancel: async () => { cancelled = true; } } };
+      },
+    });
+    assert.deepEqual(result, { outcome, httpStatus, durationMs: elapsedMs });
+    assert.equal(probeSignal.aborted, false);
+    assert.equal(cancelled, true);
+  }
+});
+
+test('response at the deadline after the abort timer fired is a timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let time = 0;
+  const result = probeWorkload({
+    clock: () => time,
+    fetchImpl: async (_url, { signal }) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve(new Response(null, { status: 200 })), { once: true });
+    }),
+  });
+  time = PROBE_TIMEOUT_MS;
+  t.mock.timers.tick(PROBE_TIMEOUT_MS);
+  assert.deepEqual(await result, { outcome: 'timeout', httpStatus: null, durationMs: PROBE_TIMEOUT_MS });
+});
+
 test('timeout and transport errors are distinct from HTTP failures', async () => {
   const timeout = await probeWorkload({ timeoutMs: 1, fetchImpl: async (_url, { signal }) => new Promise((_resolve, reject) => {
     signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
@@ -48,6 +90,15 @@ test('timeout and transport errors are distinct from HTTP failures', async () =>
   const network = await probeWorkload({ fetchImpl: async () => { throw new Error('private transport details'); } });
   assert.equal(network.outcome, 'network_error');
   assert.equal(JSON.stringify(network).includes('private'), false);
+  let elapsedMs = 0;
+  const lateNetwork = await probeWorkload({
+    clock: () => elapsedMs,
+    fetchImpl: async () => {
+      elapsedMs = PROBE_TIMEOUT_MS + 1;
+      throw new Error('private transport details');
+    },
+  });
+  assert.deepEqual(lateNetwork, { outcome: 'timeout', httpStatus: null, durationMs: PROBE_TIMEOUT_MS + 1 });
   const http = await probeWorkload({ fetchImpl: async () => new Response(null, { status: 503 }) });
   assert.equal(http.outcome, 'http_error');
   assert.equal(http.httpStatus, 503);
