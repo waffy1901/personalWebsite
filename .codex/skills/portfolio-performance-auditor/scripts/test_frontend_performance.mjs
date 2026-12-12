@@ -435,12 +435,26 @@ test("diagnoses invalid manifests without following candidate paths", (t) => {
   }
 })
 
-test("refuses symlinked artifacts and ancestor directories", (t) => {
-  const { root, check } = createReviewFixture(t)
-  for (const file of ["main/public/resume-preview-640.webp", "main/src/data"]) {
+for (const checker of [checkerPath, resumeChecker]) {
+  test(`${relative(trustedRoot, checker)} rejects srcset declared before its variants`, (t) => {
+    const { root, check } = createReviewFixture(t)
+    writeFixture(root, "main/src/data/resume-preview.mjs", [
+      'export const resumePreviewSrcSet = resumePreviewVariants.map(({ src, width }) => `${src} ${width}w`).join(", ")',
+      "export const resumePreviewVariants = " + JSON.stringify(resumePreviewVariants),
+    ].join("\n"))
+    check(checker, /resume-preview\.mjs.*resumePreviewVariants must be declared before resumePreviewSrcSet/)
+  })
+}
+
+for (const [file, error] of [
+  ["main/public/resume-preview-640.webp", /Refusing symbolic link in main\/public\/resume-preview-640\.webp/],
+  ["main/src/data", /Refusing symbolic link in main\/src\/data\/profile\.js/],
+]) {
+  test(`refuses a symbolic link at ${file}`, (t) => {
+    const { root, check } = createReviewFixture(t)
     const path = join(root, file)
     renameSync(path, path + ".original")
     symlinkSync(path + ".original", path)
-    for (const checker of [checkerPath, resumeChecker]) check(checker, /Refusing symbolic link/)
-  }
-})
+    for (const checker of [checkerPath, resumeChecker]) check(checker, error)
+  })
+}

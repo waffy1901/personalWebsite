@@ -69,7 +69,7 @@ function readExport(root, file, name) {
         } else if (name === "resumePreviewVariants" && id.name === "resumePreviewSizes" && typeof init.value === "string") {
           continue
         } else if (name === "resumePreviewVariants" && id.name === "resumePreviewSrcSet" && syntax(init) === srcSetSyntax) {
-          continue
+          if (value === undefined) throw new Error("resumePreviewVariants must be declared before resumePreviewSrcSet")
         } else {
           throw new Error("Unsupported export or expression")
         }
