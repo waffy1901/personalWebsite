@@ -3,18 +3,20 @@ import fs from "node:fs"
 import path from "node:path"
 import { execFileSync } from "node:child_process"
 import { inflateSync } from "node:zlib"
-import { pathToFileURL } from "node:url"
-import { checkResumePreviews } from "../../../../main/scripts/resume-preview-assets.mjs"
+import { fileURLToPath } from "node:url"
+import { validateResumeLayout } from "../../../../main/scripts/resume-layout.mjs"
+import { checkSnapshotPreviews, readResumeDocument, snapshotPath } from "./read_resume_data.mjs"
 
 const repo = path.resolve(process.argv[2] ?? process.cwd())
 const errors = []
 
-const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8")
+const input = (rel) => snapshotPath(repo, rel)
+const read = (rel) => fs.readFileSync(input(rel), "utf8")
 const stat = (rel) => {
   try {
-    return fs.statSync(path.join(repo, rel))
-  } catch {
-    errors.push(`Missing ${rel}`)
+    return fs.statSync(input(rel))
+  } catch (error) {
+    errors.push(error.code === "ENOENT" ? `Missing ${rel}` : error.message)
     return null
   }
 }
@@ -130,11 +132,11 @@ if (pdf && pdf.size === 0) errors.push("Resume PDF is empty")
 if (preview && preview.size === 0) errors.push("Resume preview image is empty")
 if (optimizedPreview && optimizedPreview.size === 0) errors.push("Optimized resume preview image is empty")
 
-if (errors.length === 0) {
+function checkResumeAssets() {
   const profile = read("main/src/data/profile.js")
   const resumePage = read("main/src/pages/Resume.jsx")
   const redirects = read("main/public/_redirects")
-  const portfolio = JSON.parse(read("main/public/portfolio.json"))
+  const portfolio = readJson("main/public/portfolio.json")
   const llms = read("main/public/llms.txt")
 
   if (!profile.includes('pdf: "/waffyAhmedResume.pdf"')) errors.push("profile.js does not use canonical resume PDF path")
@@ -153,10 +155,12 @@ if (errors.length === 0) {
     errors.push("_redirects missing legacy lowercase resume redirect")
   }
 
-  const pdfPath = path.join(repo, "main/public/waffyAhmedResume.pdf")
+  const pdfPath = input("main/public/waffyAhmedResume.pdf")
   const pdfBuffer = fs.readFileSync(pdfPath)
   const pdfSource = pdfBuffer.toString("latin1")
-  const pdfInfo = getPdfInfo(pdfPath)
+  // Separate PR snapshots use only the built-in PDF checks below.
+  const localRoot = fileURLToPath(new URL("../../../../", import.meta.url))
+  const pdfInfo = repo === path.resolve(localRoot) ? getPdfInfo(pdfPath) : null
   const requiredStructure = [
     "/StructTreeRoot",
     "/ParentTree",
@@ -186,11 +190,10 @@ if (errors.length === 0) {
     if (!pdfInfo.includes("Page size:       612 x 792 pts (letter)")) errors.push("pdfinfo does not report Letter page dimensions")
   }
 
-  const { resumeDocument } = await import(pathToFileURL(path.join(repo, "main/src/data/resume.mjs")).href)
-  const { validateResumeLayout } = await import(pathToFileURL(path.join(repo, "main/scripts/resume-layout.mjs")).href)
-  validateResumeLayout(resumeDocument)
-  const { resumePreviewVariants } = await import(pathToFileURL(path.join(repo, "main/src/data/resume-preview.mjs")).href)
-  errors.push(...checkResumePreviews(path.join(repo, "main/public"), resumePreviewVariants))
+  const resumeDocument = readResumeDocument(repo)
+  const layout = readJson("main/scripts/resume-layout-reference.json")
+  validateResumeLayout(resumeDocument, layout)
+  errors.push(...checkSnapshotPreviews(repo))
   const extractedText = extractPdfText(pdfBuffer)
   const expectedText = [
     resumeDocument.name,
@@ -224,11 +227,27 @@ if (errors.length === 0) {
     if (!pdfSource.includes(contact.href)) errors.push(`Resume PDF is missing link annotation target: ${contact.href}`)
   }
 
-  const png = fs.readFileSync(path.join(repo, "main/public/resume-preview.png"))
-  const webp = fs.readFileSync(path.join(repo, "main/public/resume-preview.webp"))
+  const png = fs.readFileSync(input("main/public/resume-preview.png"))
+  const webp = fs.readFileSync(input("main/public/resume-preview.webp"))
   if (!png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) errors.push("Resume PNG preview has an invalid signature")
   if (webp.subarray(0, 4).toString("ascii") !== "RIFF" || webp.subarray(8, 12).toString("ascii") !== "WEBP") errors.push("Resume WebP preview has an invalid signature")
   if (png.length < 24 || pngDimensions(png).width !== 960 || pngDimensions(png).height !== 1243) errors.push("Resume PNG preview dimensions must be 960x1243")
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(read(file))
+  } catch (error) {
+    throw new Error(`${file}: ${error.message}`)
+  }
+}
+
+if (errors.length === 0) {
+  try {
+    checkResumeAssets()
+  } catch (error) {
+    errors.push(`Invalid resume input: ${error.message}`)
+  }
 }
 
 if (errors.length > 0) {

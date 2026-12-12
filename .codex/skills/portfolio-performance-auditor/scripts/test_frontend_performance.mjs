@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { resumePreviewVariants } from "../../../../main/src/data/resume-preview.mjs"
@@ -347,5 +347,100 @@ test("rejects sibling Suspense boundaries around an unwrapped route tree", () =>
     assert.match(result.stderr, /should wrap lazy routes in Suspense/)
   } finally {
     rmSync(fixtureRoot, { recursive: true, force: true })
+  }
+})
+
+// Exercise both trusted entry points from this CI fixture suite. The snapshot
+// contains the real data and artifacts, with inert markers in place of tooling.
+const trustedRoot = fileURLToPath(new URL("../../../../", import.meta.url))
+const resumeChecker = join(trustedRoot, ".codex/skills/resume-site-sync/scripts/check_resume_assets.mjs")
+
+function createReviewFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "portfolio-review-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const file of [
+    "main/src/App.jsx", "main/src/pages/Home.jsx", "main/src/pages/Resume.jsx",
+    "main/src/data/profile.js", "main/src/data/resume.mjs", "main/src/data/resume-preview.mjs",
+    "main/scripts/resume-layout-reference.json", "main/public/waffyAhmedResume.pdf",
+    "main/public/resume-preview.png", "main/public/portfolio.json", "main/public/llms.txt",
+    "main/public/_redirects", ...resumePreviewVariants.map(({ src }) => "main/public" + src),
+  ]) {
+    writeFixture(root, file, readFileSync(join(trustedRoot, file)))
+  }
+  const marker = join(root, "executed.txt")
+  const mark = 'process.getBuiltinModule("fs").writeFileSync(' + JSON.stringify(marker) + ', "executed")'
+  for (const file of [
+    "main/scripts/resume-layout.mjs", "main/scripts/resume-preview-assets.mjs",
+    "main/node_modules/acorn/dist/acorn.mjs",
+    relative(trustedRoot, checkerPath), relative(trustedRoot, resumeChecker),
+  ]) writeFixture(root, file, mark)
+
+  function check(checker, expectedError) {
+    const result = spawnSync(process.execPath, [checker, root], { cwd: trustedRoot, encoding: "utf8" })
+    assert.equal(existsSync(marker), false, "Candidate code ran")
+    assert.equal(result.status, expectedError ? 1 : 0, result.stderr)
+    if (expectedError) assert.match(result.stderr, expectedError)
+    else assert.match(result.stdout, /check passed/)
+  }
+  return { root, mark, check }
+}
+
+test("checks separate snapshots using only trusted validators, parser and layout code", (t) => {
+  const { root, check } = createReviewFixture(t)
+  check(checkerPath)
+  check(resumeChecker)
+  const variants = resumePreviewVariants.map((variant) => ({ ...variant, maxBytes: 1 }))
+  writeFixture(root, "main/src/data/resume-preview.mjs", "export const resumePreviewVariants = " + JSON.stringify(variants))
+  for (const checker of [checkerPath, resumeChecker]) check(checker, /must not exceed 1 bytes/)
+})
+
+test("uses candidate layout JSON, document text and PDF bytes", (t) => {
+  const { root, check } = createReviewFixture(t)
+  const layout = "main/scripts/resume-layout-reference.json"
+  writeFixture(root, layout, '{"paragraphs":{}}')
+  check(resumeChecker, /Missing resume print layout/)
+  writeFixture(root, layout, readFileSync(join(trustedRoot, layout)))
+  replaceFixture(root, "main/src/data/resume.mjs", [['name: "Waffy Ahmed"', 'name: "Fixture Name"']])
+  check(resumeChecker, /Extracted resume PDF text is missing: Fixture Name/)
+  writeFixture(root, "main/public/waffyAhmedResume.pdf", "%PDF-invalid")
+  check(resumeChecker, /Resume PDF missing structural token/)
+})
+
+test("rejects top-level statements and nested expressions without evaluating either", (t) => {
+  const { root, mark, check } = createReviewFixture(t)
+  const manifest = "main/src/data/resume-preview.mjs"
+  writeFixture(root, manifest, mark + "\n" + readFileSync(join(root, manifest), "utf8"))
+  for (const checker of [checkerPath, resumeChecker]) check(checker, /resume-preview\.mjs.*Only exported constants/)
+  replaceFixture(root, "main/src/data/resume.mjs", [['name: "Waffy Ahmed"', 'name: (' + mark + ', "Waffy Ahmed")']])
+  check(resumeChecker, /resume\.mjs.*Expected a literal/)
+})
+
+test("names the malformed resume field", (t) => {
+  const { root, check } = createReviewFixture(t)
+  writeFixture(root, "main/src/data/resume.mjs", 'export const resumeDocument = { name: "Fixture", contact: [{}] }')
+  check(resumeChecker, /resumeDocument\.contact\[0\]\.text must contain text/)
+})
+
+test("diagnoses invalid manifests without following candidate paths", (t) => {
+  const { root, check } = createReviewFixture(t)
+  for (const [expression, error] of [
+    ["[", /resume-preview\.mjs.*Unexpected token/],
+    ["[]", /non-empty array/],
+    ['[{src: "/../other.webp", width: 1, height: 1, maxBytes: 1}]', /Invalid resumePreviewVariants/],
+    ['[{src: "/resume-preview.webp", width: 1, height: 1}]', /byte ceiling/],
+    ["[{get src() { return 1 }}]", /plain object property/],
+  ]) {
+    writeFixture(root, "main/src/data/resume-preview.mjs", "export const resumePreviewVariants = " + expression)
+    check(checkerPath, error)
+  }
+})
+
+test("refuses symlinked artifacts and ancestor directories", (t) => {
+  const { root, check } = createReviewFixture(t)
+  for (const file of ["main/public/resume-preview-640.webp", "main/src/data"]) {
+    const path = join(root, file)
+    renameSync(path, path + ".original")
+    symlinkSync(path + ".original", path)
+    for (const checker of [checkerPath, resumeChecker]) check(checker, /Refusing symbolic link/)
   }
 })
