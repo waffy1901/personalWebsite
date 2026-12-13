@@ -55,6 +55,9 @@ jobs:
           VITE_FORMSPREE_KEY: synthetic-premerge-test-key
         run: npm run build
 
+      - name: Check built route metadata
+        run: python3 scripts/check-deployed-routes.py --dist-dir main/dist
+
       - name: Check JavaScript and CSS byte budgets
         run: npm run check:bundle-budgets
 
