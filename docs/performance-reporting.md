@@ -4,9 +4,11 @@ The route performance report is a scheduled and manually dispatched evidence job
 
 ## Measurement contract
 
-- The workflow builds the production app once, serves it only on `http://127.0.0.1:4173`, and visits all nine current canonical routes.
+- The workflow builds the production app once, serves it only on `http://127.0.0.1:4173`, and visits every canonical route in the plan, including home.
 - Each route/profile group has five sequential cold-cache samples. Each sample starts a fresh Chrome process and temporary user-data directory. A failed attempt receives at most one retry after Chrome cleanup finishes.
-- The current route inventory produces 90 primary samples and permits at most 180 attempts. Each attempt has a 90-second deadline and a bounded 10-second cleanup grace. If cleanup does not settle, the matrix stops with partial evidence instead of launching another Chrome instance. The harness has a 40-minute measurement budget, the GitHub job has a 50-minute deadline, and the suite has no whole-run retry.
+- Use the `plan` in `summary.json` or the [dry run](#commands) to check the counts. Multiply the number of routes by the number of profiles and `samplesPerGroup` to get `primarySamples`. Multiply that total by `1 + maxRetriesPerSample` to get `maximumAttempts`.
+- The [December 3, 2026 run](https://github.com/waffy1901/personalWebsite/actions/runs/47072768139) covered 14 routes and two profiles. Five samples per group gave `14 * 2 * 5 = 140` primary samples. One allowed retry per sample raised the ceiling to `140 * (1 + 1) = 280` attempts. All 140 samples succeeded on the first attempt.
+- Each attempt has a 90-second deadline and a bounded 10-second cleanup grace. If cleanup does not settle, the matrix stops with partial evidence instead of launching another Chrome instance. The harness has a 40-minute measurement budget, the GitHub job has a 50-minute deadline, and the suite has no whole-run retry.
 - Google Analytics, Google Tag Manager, DoubleClick, and Formspree URL patterns are blocked before navigation. The browser uses an unreachable loopback proxy, disables QUIC, and bypasses the proxy only for `127.0.0.1`. Analytics and Formspree build variables are empty. The job never submits the contact form.
 - LCP, FCP, CLS, TBT, and transferred-byte deltas are advisory. Every accepted metric must be a finite nonnegative number; zero is valid. Missing samples, invalid diagnostics, changed source provenance, or corrupt evidence make the job fail.
 
@@ -67,7 +69,9 @@ Do not edit source, dependencies, lockfiles, configuration, or generated build i
 
 ## Opt-in configured contact diagnostic
 
-The default scenario is `fallback`: the unchanged 90-sample Lighthouse report above, with blank integrations. Manual workflow dispatch can select `configured-contact` instead. This replaces that manual run's matrix with a bounded actual-browser diagnostic; scheduled runs continue measuring fallback and acquiring Lighthouse baselines. Configured artifacts use `configured-contact-v1-<run-id>-<attempt>` and cannot become fallback baselines.
+The default `fallback` scenario runs Lighthouse with blank integrations. For `R` canonical routes in the [measurement plan](#measurement-contract), two profiles and five samples per group give `R * 2 * 5` primary samples. With one retry per sample, the maximum is `R * 2 * 5 * (1 + 1)` attempts.
+
+Selecting `configured-contact` on a manual dispatch replaces that run's Lighthouse matrix with a separate 20-sample browser diagnostic with no retries. Scheduled runs continue measuring fallback and acquiring Lighthouse baselines. Configured artifacts use `configured-contact-v1-<run-id>-<attempt>` and cannot become fallback baselines.
 
 Inspect the configured plan without starting a browser:
 
