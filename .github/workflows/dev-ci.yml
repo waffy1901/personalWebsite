@@ -55,12 +55,6 @@ jobs:
           VITE_FORMSPREE_KEY: synthetic-premerge-test-key
         run: npm run build
 
-      - name: Exercise missing, wrong and duplicate metadata on this draft
-        run: |
-          mv main/dist/case-studies/kubernetes-autoscaling/index.html main/dist/case-studies/kubernetes-autoscaling/index.html.hold
-          sed -i.bak 's|https://waffy.dev/projects/|https://waffy.dev/|g' main/dist/projects/index.html
-          sed -i.bak '/name="twitter:title"/p' main/dist/index.html
-
       - name: Check built route metadata
         run: python3 scripts/check-deployed-routes.py --dist-dir main/dist
 
