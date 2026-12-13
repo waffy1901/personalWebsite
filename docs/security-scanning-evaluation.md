@@ -4,6 +4,52 @@ Baseline verified November 7, 2026, against `main` at `99fe7627247e7428019cc90c8
 
 Use the existing GitHub checks and an opt-in local Gitleaks check for staged changes and outgoing commits. The staged pilot detected a synthetic generic credential before push. Use OSV-Scanner on demand for a second opinion on dependencies.
 
+## December Codex review
+
+I added an [owner-run Codex review](codex-security-audit.md) to check how
+the portfolio's security controls work together. On December 11, 2026,
+reviewers covered **26 of 26 planned units across 229 files** at
+[460c5a2](https://github.com/waffy1901/personalWebsite/commit/460c5a2cda3a2fdc925c28322e8e181fdd2da55e),
+including all 17 workflows. They reviewed the large public portfolio JSON
+separately. The [baseline record](https://github.com/waffy1901/personalWebsite/issues/394#issuecomment-7654064669)
+documents two confirmed Medium findings.
+
+| Follow-up | Source evidence at the reviewed commit | Proposed remediation and local checks |
+| --- | --- | --- |
+| [F-077 / #395](https://github.com/waffy1901/personalWebsite/issues/395) | [PR review validators](https://github.com/waffy1901/personalWebsite/blob/460c5a2cda3a2fdc925c28322e8e181fdd2da55e/.codex/skills/pr-review-chat/SKILL.md) could execute candidate code. | [PR #397](https://github.com/waffy1901/personalWebsite/pull/397) uses trusted validators to read candidate data statically. All 28 [fixtures](https://github.com/waffy1901/personalWebsite/blob/6e1db949c4f309c96d6d99af2f38162450a21b4a/.codex/skills/portfolio-performance-auditor/scripts/test_frontend_performance.mjs#L353-L460) passed, including the initialization order regression that failed before the change. |
+| [F-078 / #396](https://github.com/waffy1901/personalWebsite/issues/396) | The [required audit](https://github.com/waffy1901/personalWebsite/blob/460c5a2cda3a2fdc925c28322e8e181fdd2da55e/.github/workflows/npm-audit.yml) relied on candidate policy. | [PR #398](https://github.com/waffy1901/personalWebsite/pull/398) applies protected base policy to candidate dependency data. All 97 focused [workflow](https://github.com/waffy1901/personalWebsite/blob/c5fbde7a16636ce6ffec1cda986c558853ae2531/main/scripts/prepare-npm-audit.test.mjs#L129-L166) and [policy](https://github.com/waffy1901/personalWebsite/blob/c5fbde7a16636ce6ffec1cda986c558853ae2531/main/scripts/check-npm-audit.test.mjs#L26-L38) tests passed. |
+
+The [temporary migration job](https://github.com/waffy1901/personalWebsite/actions/runs/49021318085/job/150783376667)
+for #398 passed both audits using the protected base and unchanged dependency
+inputs. After merge, #396 still requires `pull_request_target` runs for
+regular, documentation-only and Dependabot PRs, a scheduled run and
+authenticated confirmation of the active ruleset.
+
+At the December baseline, [PR checks](../.github/workflows/dev-ci.yml),
+[portfolio integrity](../.github/workflows/portfolio-integrity.yml),
+[workflow lint](../.github/workflows/workflow-lint.yml), CodeQL for
+JavaScript/TypeScript and Actions, Dependabot and npm audit complemented
+[local secret and dependency checks](../README.md#local-security-scans).
+[Production health](../.github/workflows/deployed-security-headers.yml)
+checked deployed contracts. The [governance record](main-branch-governance.md)
+and November inventory below describe dated account observations.
+
+Gitleaks reported zero matches in the tracked snapshot. Offline OSV reported
+zero matches across 452 lockfile package entries with the November 7 cache.
+The JSON-LD digest matched the checked-in CSP. The review left current
+advisories, provider settings, runtime behavior and binary contents unverified.
+Coverage counts and zero matches cannot establish security or remediation.
+
+The review used the existing Codex subscription for 15m 56s elapsed and
+30m 05s combined reviewer time. Local session metadata matched the baseline
+record's ten reviewers and 20,024,409 reviewer tokens. It identified Codex
+`0.176.0-alpha.10` and `gpt-6.2-sol` with Max effort for coordination and
+High effort for reviewers. Up to three reviewers ran at once. The recorded
+total of 31,918,708 tokens includes coordination and 30,731,648 cached input
+tokens. Monetary cost and counts for other dispositions were unreported.
+The [offline inventory tests](../scripts/check-codex-audit-plan.node-test.mjs)
+verify the repeatable coverage check only.
+
 ## Current controls
 
 | Surface | Verified coverage and limits | Evidence |

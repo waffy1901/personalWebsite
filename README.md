@@ -294,6 +294,11 @@ coverage of real Safari or iOS devices.
 
 ### Local security scans
 
+The [December Codex review](./docs/security-scanning-evaluation.md#december-codex-review)
+covered 26 planned units and documented two Medium findings. The
+[owner-run workflow](./docs/codex-security-audit.md) checks source coverage
+and tracks follow-up evidence alongside the existing automated gates.
+
 Add [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)
 and [OSV-Scanner 2.7.0](https://github.com/google/osv-scanner/releases/tag/v2.7.0)
 to your `PATH` after verifying their release checksums. Run these advisory checks
