@@ -86,7 +86,7 @@ Every required workflow reports on every pull request to `main`:
 - `dev-ci.yml` has no path filter and its two required jobs use only
   repository contents and the local Vite preview.
 - `portfolio-integrity.yml` has no path filter.
-- `npm-audit.yml` has no pull-request path filter.
+- The protected `pull_request_target` trigger in `npm-audit.yml` has no path filter.
 - `codeql.yml` has no pull-request path filter.
 - `workflow-lint.yml` has no path filter, job or step conditionals, or job
   dependencies. Its exact required job runs with read-only contents access,
@@ -97,6 +97,57 @@ do not require secrets, and do not depend on Netlify. These properties let them
 run for documentation-only and Dependabot pull requests without a privileged
 bot bypass. `release-on-deploy.yml` runs only after a push to `main`, so it must
 not be configured as a pre-merge requirement.
+
+## Protected npm audit rollout (Issue #396)
+
+The [audit workflow](../.github/workflows/npm-audit.yml) uses
+`pull_request_target` for all PRs into `main`, including documentation-only
+and Dependabot changes. It checks out the protected event revision, fetches
+the public base repository's PR ref without checking it out, and requires
+the fetched commit to equal the event head. A moved ref fails that run.
+Use the run for the new head. The Monday 14:18 UTC schedule and manual runs
+on `main` audit the protected revision itself.
+
+The [input reader](../main/scripts/prepare-npm-audit.mjs) reads only regular
+`main/package.json` and `main/package-lock.json` blobs. It checks the v3
+lock's root declarations and direct dependencies. Workspace layouts,
+shrinkwrap and new local links require separate review. The current
+minimatch adapter uses its lock metadata. No adapter code is copied.
+An isolated temporary directory gets the dependency fields, lock data,
+[protected checker](../main/scripts/check-npm-audit.mjs) and
+[protected exceptions](../main/scripts/npm-audit-exceptions.json). The
+checker runs directly with scripts disabled, a fresh home, the public npm
+registry and no install or shared npm cache. Changes to the checker or
+exceptions take effect only after reaching `main`. Normal PR CI still
+checks installability separately.
+
+The migration PR has one temporary `pull_request` path because the target
+trigger first needs to land on `main`. Only the same-repository
+`codex/issue-396-protected-npm-audit` branch qualifies. Its reviewed YAML
+requires the legacy workflow blob on the PR base and unchanged dependency
+inputs, then runs both real checks from that base. Other branches cannot
+receive the required name from this bridge. This run proves migration
+compatibility only.
+
+After rollout, retain authenticated evidence for Issue #396.
+
+1. For regular, documentation-only and Dependabot PRs, match the exact head
+   and logged policy SHA to the check suite, job, workflow path, event
+   (`pull_request_target`), protected workflow revision and run attempt.
+   Verify the real audit step ran and exactly one required result appeared.
+   Record the next scheduled run and its audited SHA separately.
+2. Refresh [ruleset 21251257](https://github.com/waffy1901/personalWebsite/rules/21251257)
+   and the effective rules for `main`. Verify strict checks still require
+   `Audit npm dependencies` from `github-actions` (15368). The app and job
+   name alone cannot identify a workflow within GitHub Actions. Investigate
+   duplicate names, missing results or mismatched provenance before merge.
+3. Remove the temporary `pull_request` trigger, branch checks, base override,
+   migration shell path and corresponding fixtures in a reviewed follow-up.
+   Restore the literal job name and keep the protected checks unchanged.
+
+Local regression checks are `npm run lint:workflows` and
+`npm --prefix main test -- scripts/check-npm-audit.test.mjs scripts/prepare-npm-audit.test.mjs`.
+Hosted execution and effective protection require the separate evidence above.
 
 ## Historical Issue #164 Bootstrap And Proof Sequence
 

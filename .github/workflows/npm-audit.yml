@@ -1,9 +1,13 @@
 name: npm audit
 
 "on":
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  # Temporary bridge for #396. Remove after the target trigger reaches main.
   pull_request:
-    branches:
-      - main
+    branches: [main]
+    paths: [.github/workflows/npm-audit.yml]
   schedule:
     - cron: "18 14 * * 1"
   workflow_dispatch:
@@ -12,32 +16,77 @@ permissions:
   contents: read
 
 concurrency:
-  group: npm-audit-${{ github.event_name }}-${{ github.ref }}
+  group: npm-audit-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   audit:
-    name: Audit npm dependencies
+    # A skipped bridge must never report the required name on another PR.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'codex/issue-396-protected-npm-audit')
+    name: >-
+      ${{ (github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository &&
+           github.head_ref == 'codex/issue-396-protected-npm-audit'))
+          && 'Audit npm dependencies' || 'Inactive audit migration' }}
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: main
+    timeout-minutes: 10
 
     steps:
-      - name: Check out repository
+      - name: Check out protected policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.22.3
-          cache: npm
-          cache-dependency-path: main/package-lock.json
+          package-manager-cache: false
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Enforce npm audit policy
-        run: npm run audit:ci
+      - name: Audit exact dependency data with protected policy
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "$1" >&2; exit 1; }
+          policy=$(git rev-parse HEAD)
+          candidate=$GITHUB_SHA
+          case "$GITHUB_EVENT_NAME" in
+            pull_request_target|pull_request)
+              [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]] || fail "Invalid pull request identity"
+              # The base repository exposes this ref for forks too. Never use a PR URL.
+              git fetch --no-tags --no-recurse-submodules --depth=1 origin "refs/pull/$PR_NUMBER/head"
+              [[ "$(git rev-parse FETCH_HEAD)" == "$PR_HEAD" ]] || fail "PR head changed"
+              candidate=$PR_HEAD
+              ;;
+            schedule|workflow_dispatch) [[ "$GITHUB_REF" == refs/heads/main ]] || fail "Expected main" ;;
+            *) exit 1 ;;
+          esac
+          echo "Audit policy $policy, candidate $candidate"
+          audit_dir=$(mktemp -d)
+          trap 'rm -rf "$audit_dir"' EXIT
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # #396 changes no dependencies. Only the exact legacy policy workflow
+            # can bootstrap this PR, and only for byte-identical dependency inputs.
+            [[ "$policy" == "$PR_BASE" ]] || fail "Expected the PR base"
+            [[ "$(git rev-parse HEAD:.github/workflows/npm-audit.yml)" == b89cabe318266acbb84efee29b2c6806f6b0de18 ]] || fail "Migration no longer active"
+            git diff --quiet HEAD "$candidate" -- main/package.json main/package-lock.json main/npm-shrinkwrap.json || fail "Migration inputs changed"
+            cp main/package.json main/package-lock.json "$audit_dir/"
+          else
+            [[ "$policy" == "$GITHUB_SHA" ]] || fail "Unexpected policy revision"
+            node main/scripts/prepare-npm-audit.mjs "$candidate" "$audit_dir"
+          fi
+          mkdir "$audit_dir/scripts"
+          cp main/scripts/check-npm-audit.mjs main/scripts/npm-audit-exceptions.json "$audit_dir/scripts/"
+          cd -P "$audit_dir"
+          env -i PATH="$PATH" HOME="$audit_dir" npm_config_ignore_scripts=true \
+            npm_config_package_lock_only=true npm_config_workspaces=false \
+            npm_config_registry=https://registry.npmjs.org/ \
+            node --input-type=module -e 'import { checkAudits } from "./scripts/check-npm-audit.mjs"; checkAudits()'
