@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, readdirSync } from "node:fs"
-import { join, relative } from "node:path"
-import { pathToFileURL } from "node:url"
-import { checkResumePreviews } from "../../../../main/scripts/resume-preview-assets.mjs"
+import { join, relative, resolve } from "node:path"
+import { checkSnapshotPreviews, snapshotPath } from "../../resume-site-sync/scripts/read_resume_data.mjs"
 
-const repoRoot = process.argv[2] || process.cwd()
+const repoRoot = resolve(process.argv[2] || process.cwd())
 const srcRoot = join(repoRoot, "main", "src")
 const errors = []
 const warnings = []
@@ -24,7 +23,7 @@ const lcpImagePolicies = [
 
 function readText(filePath) {
   try {
-    return readFileSync(filePath, "utf8")
+    return readFileSync(snapshotPath(repoRoot, filePath), "utf8")
   } catch (error) {
     errors.push(`Unable to read ${relative(repoRoot, filePath)}: ${error.message}`)
     return ""
@@ -32,7 +31,7 @@ function readText(filePath) {
 }
 
 function walkJsxFiles(dir) {
-  if (!existsSync(dir)) {
+  if (!existsSync(snapshotPath(repoRoot, dir, true))) {
     errors.push(`Missing source directory: ${relative(repoRoot, dir)}`)
     return []
   }
@@ -40,6 +39,10 @@ function walkJsxFiles(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const fullPath = join(dir, entry.name)
 
+    if (entry.isSymbolicLink()) {
+      errors.push(`Refusing symbolic link in ${relative(repoRoot, fullPath)}`)
+      return []
+    }
     if (entry.isDirectory()) {
       return walkJsxFiles(fullPath)
     }
@@ -257,15 +260,14 @@ function checkHeroImagePolicy() {
   }
 }
 
-async function checkOptimizedResumePreview() {
+function checkOptimizedResumePreview() {
   const profilePath = join(srcRoot, "data", "profile.js")
   const resumePath = join(srcRoot, "pages", "Resume.jsx")
   const profile = readText(profilePath)
   const resumePage = readText(resumePath)
 
   try {
-    const { resumePreviewVariants } = await import(pathToFileURL(join(repoRoot, "main/src/data/resume-preview.mjs")).href)
-    errors.push(...checkResumePreviews(join(repoRoot, "main/public"), resumePreviewVariants))
+    errors.push(...checkSnapshotPreviews(repoRoot))
   } catch (error) {
     errors.push(`Unable to check responsive resume previews: ${error.message}`)
   }
@@ -283,9 +285,13 @@ async function checkOptimizedResumePreview() {
 }
 
 checkAppLazyLoading()
-checkImageTags()
+try {
+  checkImageTags()
+} catch (error) {
+  errors.push(`Unable to inspect JSX files: ${error.message}`)
+}
 checkHeroImagePolicy()
-await checkOptimizedResumePreview()
+checkOptimizedResumePreview()
 
 for (const warning of warnings) {
   console.warn(`[warn] ${warning}`)
