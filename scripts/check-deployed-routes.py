@@ -308,7 +308,7 @@ def validate_route_inventory(canonical_routes, route_metadata):
     return failures
 
 
-def validate_shell_metadata(request_url, metadata, expected, failures):
+def validate_shell_metadata(location, metadata, expected, failures):
     exact_values = (
         ("title", metadata.titles, expected.title),
         ("description", metadata.descriptions, expected.description),
@@ -331,9 +331,30 @@ def validate_shell_metadata(request_url, metadata, expected, failures):
     for label, actual_values, expected_value in exact_values:
         if actual_values != [expected_value]:
             failures.append(
-                f"{request_url} {label} mismatch: expected exactly "
+                f"{location} {label} mismatch: expected exactly "
                 f"{[expected_value]!r}, got {actual_values or '<missing>'!r}."
             )
+
+
+def check_built_routes(dist_dir, route_metadata):
+    failures = []
+
+    for route, expected in route_metadata.items():
+        html_path = dist_dir / route.lstrip("/") / "index.html"
+        try:
+            html = html_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            failures.append(f"{route} missing HTML file: {html_path}.")
+            continue
+        except (OSError, UnicodeError) as error:
+            failures.append(
+                f"{route} could not read HTML file {html_path}: {error}"
+            )
+            continue
+
+        validate_shell_metadata(route, parse_metadata(html), expected, failures)
+
+    return failures
 
 
 def check_shell(
@@ -473,19 +494,35 @@ def check_unknown_route(origin, args, failures):
         )
 
 
+def report_failures(mode, failures):
+    print(f"{mode} route validation failed:", file=sys.stderr)
+    for failure in failures:
+        print(f"- {failure}", file=sys.stderr)
+    return 1
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Validate deployed portfolio routes against main/public/_redirects."
+        description=(
+            "Validate deployed routes or built route metadata "
+            "against main/public/_redirects."
+        )
     )
     parser.add_argument(
         "--repo",
         default=".",
         help="Repository root containing main/public/_redirects.",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--site-url",
         default="https://waffy.dev",
-        help="Deployed site origin to check.",
+        help="Deployed site origin to check (default: %(default)s).",
+    )
+    mode.add_argument(
+        "--dist-dir",
+        type=Path,
+        help="Check build output offline. Relative paths use the working directory.",
     )
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument("--retries", type=int, default=3)
@@ -494,7 +531,8 @@ def main():
 
     repo_root = Path(args.repo).resolve()
     try:
-        origin = normalize_site_url(args.site_url)
+        if args.dist_dir is None:
+            origin = normalize_site_url(args.site_url)
         canonical_routes, local_redirects = load_redirect_rules(repo_root)
         route_metadata = load_route_metadata(repo_root)
     except (OSError, ValueError) as error:
@@ -503,10 +541,15 @@ def main():
 
     failures = validate_route_inventory(canonical_routes, route_metadata)
     if failures:
-        print("Deployed route validation failed:", file=sys.stderr)
-        for failure in failures:
-            print(f"- {failure}", file=sys.stderr)
-        return 1
+        mode_label = "Built" if args.dist_dir is not None else "Deployed"
+        return report_failures(mode_label, failures)
+
+    if args.dist_dir is not None:
+        failures = check_built_routes(args.dist_dir, route_metadata)
+        if failures:
+            return report_failures("Built", failures)
+        print(f"Built route metadata is valid for {len(route_metadata)} routes.")
+        return 0
 
     check_shell(origin, "/", route_metadata["/"], args, failures)
 
@@ -529,10 +572,7 @@ def main():
     check_unknown_route(origin, args, failures)
 
     if failures:
-        print("Deployed route validation failed:", file=sys.stderr)
-        for failure in failures:
-            print(f"- {failure}", file=sys.stderr)
-        return 1
+        return report_failures("Deployed", failures)
 
     print(
         "Deployed routes are healthy: "

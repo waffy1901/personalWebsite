@@ -3,7 +3,11 @@ import importlib.util
 import sys
 import types
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import call, patch
 
 
@@ -26,20 +30,22 @@ EXPECTED = CHECKER.RouteMetadataExpectation(
     image_url="https://waffy.dev/og-image-v3.jpg",
 )
 
-EXPECTED_VALUES = {
-    "title": EXPECTED.title,
-    "description": EXPECTED.description,
-    "canonical": EXPECTED.canonical_url,
-    "robots": "index, follow",
-    "og:url": EXPECTED.canonical_url,
-    "og:title": EXPECTED.title,
-    "og:description": EXPECTED.description,
-    "og:image": EXPECTED.image_url,
-    "og:image:secure_url": EXPECTED.image_url,
-    "twitter:title": EXPECTED.title,
-    "twitter:description": EXPECTED.description,
-    "twitter:image": EXPECTED.image_url,
-}
+
+def expected_values(expected):
+    return {
+        "title": expected.title,
+        "description": expected.description,
+        "canonical": expected.canonical_url,
+        "robots": "index, follow",
+        "og:url": expected.canonical_url,
+        "og:title": expected.title,
+        "og:description": expected.description,
+        "og:image": expected.image_url,
+        "og:image:secure_url": expected.image_url,
+        "twitter:title": expected.title,
+        "twitter:description": expected.description,
+        "twitter:image": expected.image_url,
+    }
 
 
 def render_tag(label, value):
@@ -52,13 +58,13 @@ def render_tag(label, value):
     return f'<meta name="{label}" content="{value}">'
 
 
-def shell_html(*, overrides=None, omitted=(), duplicated=()):
+def shell_html(expected=EXPECTED, *, overrides=None, omitted=(), duplicated=()):
     overrides = overrides or {}
     omitted = set(omitted)
     duplicated = set(duplicated)
     tags = []
 
-    for label, expected_value in EXPECTED_VALUES.items():
+    for label, expected_value in expected_values(expected).items():
         if label in omitted:
             continue
         tag = render_tag(label, overrides.get(label, expected_value))
@@ -84,7 +90,7 @@ class DeployedRoutesTest(unittest.TestCase):
         self.assertEqual(self.validate(shell_html()), [])
 
     def test_every_exact_field_rejects_wrong_missing_and_duplicate_values(self):
-        for label in EXPECTED_VALUES:
+        for label in expected_values(EXPECTED):
             cases = {
                 "wrong": shell_html(overrides={label: "wrong-but-nonempty"}),
                 "missing": shell_html(omitted={label}),
@@ -253,6 +259,88 @@ class DeployedRoutesTest(unittest.TestCase):
             CHECKER.RedirectRule("/Projects", "/projects/", 301),
             local_redirects,
         )
+
+
+class BuiltRoutesTest(unittest.TestCase):
+    def setUp(self):
+        temp_dir = TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.dist_dir = Path(temp_dir.name)
+        self.home = replace(
+            EXPECTED,
+            path="/",
+            title="Home | Waffy Ahmed",
+            description="Engineering portfolio.",
+            canonical_url="https://waffy.dev/",
+        )
+        self.case_study = replace(
+            EXPECTED,
+            path="/case-studies/sample",
+            title="Sample case study | Waffy Ahmed",
+            description="How a sample system works.",
+            canonical_url="https://waffy.dev/case-studies/sample/",
+        )
+        self.home_html = self.dist_dir / "index.html"
+        self.home_html.write_text(shell_html(self.home), encoding="utf-8")
+        self.case_study_html = self.dist_dir / "case-studies/sample/index.html"
+        self.case_study_html.parent.mkdir(parents=True)
+        self.case_study_html.write_text(shell_html(self.case_study), encoding="utf-8")
+
+    def run_check(self):
+        argv = [str(CHECKER_PATH), "--dist-dir", str(self.dist_dir)]
+        routes = {route.path: route for route in (self.home, self.case_study)}
+        stdout, stderr = StringIO(), StringIO()
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(CHECKER, "load_route_metadata", return_value=routes),
+            patch.object(
+                CHECKER, "load_redirect_rules", return_value=([self.case_study.path], [])
+            ),
+            patch.object(CHECKER, "fetch") as fetch_mock,
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            status = CHECKER.main()
+
+        fetch_mock.assert_not_called()
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def test_built_home_and_nested_route_pass_offline(self):
+        status, stdout, stderr = self.run_check()
+
+        self.assertEqual(status, 0)
+        self.assertIn("valid for 2 routes", stdout)
+        self.assertEqual(stderr, "")
+
+    def test_missing_html_fails_for_home_and_nested_routes(self):
+        for route, html_path in (
+            (self.case_study, self.case_study_html),
+            (self.home, self.home_html),
+        ):
+            with self.subTest(route=route.path):
+                html_path.unlink()
+                status, _, stderr = self.run_check()
+
+                self.assertEqual(status, 1)
+                self.assertIn(f"{route.path} missing HTML file", stderr)
+                self.assertIn(str(html_path), stderr)
+                html_path.write_text(shell_html(route), encoding="utf-8")
+
+    def test_wrong_and_duplicate_metadata_each_fail_offline(self):
+        cases = (
+            (
+                "og:title",
+                shell_html(self.case_study, overrides={"og:title": self.home.title}),
+            ),
+            ("canonical", shell_html(self.case_study, duplicated=("canonical",))),
+        )
+        for field, html in cases:
+            with self.subTest(field=field):
+                self.case_study_html.write_text(html, encoding="utf-8")
+                status, _, stderr = self.run_check()
+
+                self.assertEqual(status, 1)
+                self.assertIn(f"{self.case_study.path} {field} mismatch", stderr)
 
 
 if __name__ == "__main__":
