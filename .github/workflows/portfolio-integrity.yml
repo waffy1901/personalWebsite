@@ -85,6 +85,9 @@ jobs:
       - name: Test semantic-release workflow guards
         run: python3 scripts/test_semantic_release_workflow.py
 
+      - name: Test semantic version recommendation fixtures
+        run: node --test scripts/semantic-version-review.node-test.mjs
+
       - name: Test Netlify token reminder issue selection
         run: node --test scripts/netlify-token-rotation-reminder.node-test.mjs
 
@@ -96,6 +99,9 @@ jobs:
 
       - name: Check GA4 events
         run: node .codex/skills/ga4-portfolio-analytics/scripts/check_ga4_events.mjs "$GITHUB_WORKSPACE"
+
+      - name: Test GA4 documentation checker fixtures
+        run: node --test .codex/skills/ga4-portfolio-analytics/scripts/check_ga4_events.node-test.mjs
 
       - name: Check frontend performance policy
         run: node .codex/skills/portfolio-performance-auditor/scripts/check_frontend_performance.mjs "$GITHUB_WORKSPACE"
