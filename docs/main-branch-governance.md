@@ -85,7 +85,8 @@ Every required workflow reports on every pull request to `main`:
 
 - `dev-ci.yml` has no path filter and its two required jobs use only
   repository contents and the local Vite preview.
-- `portfolio-integrity.yml` has no path filter.
+- `portfolio-integrity.yml` has no path filter. The Issue #392 split keeps
+  its required source check on `opened`, `synchronize`, and `reopened` events.
 - The protected `pull_request_target` trigger in `npm-audit.yml` has no path filter.
 - `codeql.yml` has no pull-request path filter.
 - `workflow-lint.yml` has no path filter, job or step conditionals, or job
@@ -97,6 +98,72 @@ do not require secrets, and do not depend on Netlify. These properties let them
 run for documentation-only and Dependabot pull requests without a privileged
 bot bypass. `release-on-deploy.yml` runs only after a push to `main`, so it must
 not be configured as a pre-merge requirement.
+
+## PR closeout check rollout (Issue #392)
+
+The [PR closeout workflow](../.github/workflows/pr-closeout.yml) owns
+`Validate issue closeout preparation`. The job runs with read-only access on
+every `opened`, `synchronize`, `reopened`, and `edited` event for PRs to `main`.
+Its separate concurrency group lets a PR edit update preparation without
+cancelling or replacing a pending, failed, or successful
+`Validate portfolio surfaces` job. Both jobs run without path filters or job
+conditions. `Portfolio integrity` retains manual dispatch for source checks.
+
+On 2026-12-19, read-only ruleset and effective-rule readback still showed the
+five contexts above with strict checks and GitHub Actions integration `15368`.
+Promote the separate preparation check before retiring combined coverage.
+Each hosted canary, settings change, and merge requires separate authorization.
+
+1. Bootstrap `pr-closeout.yml` on its own while the combined `portfolio-integrity.yml`
+   still runs preparation on PR edits. Verify the new check runs on a representative
+   PR to `main`. Read back its exact name, workflow path, app slug and integration
+   ID from authenticated GitHub data. Keep the old check required throughout.
+2. Add `Validate issue closeout preparation` from `github-actions` (`15368`) to
+   ruleset `21251257` with a separate settings grant. Read back the complete
+   ruleset and the effective rules for `main`. Confirm all five existing checks,
+   the new check, strict enforcement, and the remaining protections. Refresh any
+   open PR that needs the newly required result with a new head or a reopen.
+3. After that readback, review the split that removes the preparation step and
+   `edited` trigger from `Portfolio integrity`. Keep both checks required and
+   obtain hosted evidence before merging the split. On a PR to `main`, record
+   both exact job names, producing workflow paths, head and tested merge SHA,
+   run and attempt IDs, and conclusions. Exercise open, head update, and reopen
+   events. Include documentation-only and Dependabot PRs to confirm both real
+   jobs report without secrets or actor exemptions.
+4. On the same head, introduce an issue reference that has neither a changed
+   contract nor a manual disposition. Verify that the preparation job fails
+   and blocks merge while a successful source check remains unchanged. Add a
+   valid manual disposition and verify preparation passes. While a source check
+   is pending, and separately after a real source check has failed, edit the
+   description and verify that preparation gets a new run while the source run,
+   attempt, and result remain in place. A passing preparation result must never
+   clear the source gate.
+
+Retargeting a PR to `main` is an `edited` event and starts preparation. If a
+source result for the new merge target is missing, reopen the PR or push a head
+update to start source CI. Confirm both required results for the new target
+before merging.
+
+For comparable before/after heads, record the number of jobs started by these
+workflows and each job's start and completion time. The combined lane starts one
+job on a code event or a description edit. The split starts two jobs on a code
+event and only the preparation job on a description edit. Record the runtime
+of each job, combined runner time, and elapsed time until both required results
+are available on code events. For description edits, record preparation runtime
+and verify zero source jobs started. Include workflow run links and separate
+queue time from job runtime when reporting results.
+
+On 2026-12-16, PR #422 recorded two pre-split runs on head
+`59c13f2c1bd1c4b84fffe2861399af2a09501174`. The first run had one job and ran for
+66 seconds. A description edit on the same head at 15:16:36 UTC was followed
+by a second run of the full job for 63 seconds with 19 seconds of queue time.
+[PR #422](https://github.com/waffy1901/personalWebsite/pull/422),
+[first run](https://github.com/waffy1901/personalWebsite/actions/runs/49830063037),
+[second run](https://github.com/waffy1901/personalWebsite/actions/runs/49830459735).
+
+Local routing and closeout fixtures are covered by
+`python3 scripts/test_pr_workflows.py` and `python3 scripts/test_post_deploy_closeout.py`.
+Hosted canary results and effective protection require authenticated readback.
 
 ## Protected npm audit rollout (Issue #396)
 

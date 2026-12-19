@@ -39,12 +39,19 @@ in code spans, fenced code, comments, and blockquotes.
   writes. Manual closure still needs its own authorization.
 - Issue-free maintenance and dependency PRs need neither field.
 
-The required `Validate portfolio surfaces` job checks preparation on PR opens,
-reopens, pushes, and description edits. It reads the current PR metadata and
-complete changed-file list. For an automatic contract it checks the data schema,
-issue body fingerprint, and line coverage with a read-only GitHub token. The
-reviewer still checks the semantic mapping. Project fields, upstream evidence,
-current production identity, and write access are checked after merge.
+`Validate issue closeout preparation` in
+[the PR closeout workflow](../.github/workflows/pr-closeout.yml) checks PRs to
+`main` on open, reopen, head update, and edit. It reads the current PR metadata
+and complete changed-file list. For an automatic contract it checks the data
+schema, issue body fingerprint, and line coverage with a read-only GitHub token.
+The reviewer still checks the semantic mapping. Project fields, upstream
+evidence, current production identity, and write access are checked after merge.
+
+Editing the issue reference or manual disposition reruns preparation independently
+of `Validate portfolio surfaces`. The source check runs on opens, reopens, head
+updates, and manual dispatch. Confirm both required checks are enforced before
+moving preparation out of the original job. Follow the
+[protection rollout](main-branch-governance.md#pr-closeout-check-rollout-issue-392).
 
 Version 1 accepts exactly one added or modified contract. Renames, removals,
 multiple contracts, and a contract for a different issue fail preparation.
