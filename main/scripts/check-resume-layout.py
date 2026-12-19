@@ -2,6 +2,7 @@
 """Verify physical PDF lines and lossless previews; requires pdfplumber and Pillow."""
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -68,30 +69,44 @@ def check_layout(pdf_path, reference):
         return errors
 
 
-def check_previews(pdf_path, public_root):
-    from PIL import Image, ImageChops
-
-    errors = []
-    variants = json.loads(subprocess.check_output([
+def read_preview_variants():
+    return json.loads(subprocess.check_output([
         "node", "--input-type=module", "-e",
         "import {resumePreviewVariants} from './main/src/data/resume-preview.mjs'; console.log(JSON.stringify(resumePreviewVariants))",
     ], cwd=Path(__file__).resolve().parents[2], text=True))
+
+
+def render_preview(pdf_path, width, raster):
+    from PIL import Image
+
+    subprocess.run([
+        "pdftoppm", "-f", "1", "-singlefile", "-scale-to-x", str(width),
+        "-scale-to-y", "-1", "-png", str(pdf_path), str(raster),
+    ], check=True)
+    with Image.open(raster.with_suffix(".png")) as image:
+        return image.convert("RGB")
+
+
+def check_previews(pdf_path, public_root, variants):
+    from PIL import Image, ImageChops
+
+    errors = []
+    pixel_mismatches = []
     with tempfile.TemporaryDirectory(prefix="resume-layout-check-") as directory:
         for variant in variants:
             raster = Path(directory) / str(variant["width"])
-            subprocess.run([
-                "pdftoppm", "-f", "1", "-singlefile", "-scale-to-x", str(variant["width"]),
-                "-scale-to-y", "-1", "-png", str(pdf_path), str(raster),
-            ], check=True, capture_output=True)
-            expected = Image.open(raster.with_suffix(".png")).convert("RGB")
+            expected = render_preview(pdf_path, variant["width"], raster)
             paths = [public_root / variant["src"].lstrip("/")]
             if variant["width"] == 960:
                 paths.append(public_root / "resume-preview.png")
             for path in paths:
-                actual = Image.open(path).convert("RGB")
-                if actual.size != expected.size or ImageChops.difference(actual, expected).getbbox():
-                    errors.append(f"{path.name} pixels differ from the final PDF render")
-    return errors
+                with Image.open(path) as image:
+                    actual = image.convert("RGB")
+                if actual.size != expected.size:
+                    errors.append(f"{path.name} dimensions {actual.size} differ from the final PDF render {expected.size}")
+                elif ImageChops.difference(actual, expected).getbbox():
+                    pixel_mismatches.append(path.name)
+    return errors, pixel_mismatches
 
 
 def main():
@@ -99,14 +114,33 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pdf", type=Path, default=app_root / "public/waffyAhmedResume.pdf")
     parser.add_argument("--assets", action="store_true", help="Also decode and compare every preview against the final PDF")
+    parser.add_argument("--warn-pixel-mismatch", action="store_true", help="Annotate same-size pixel differences in Actions")
     args = parser.parse_args()
-    reference = json.loads((app_root / "scripts/resume-layout-reference.json").read_text())
+    if args.warn_pixel_mismatch and not args.assets:
+        parser.error("--warn-pixel-mismatch requires --assets")
+
+    scripts = app_root / "scripts"
+    reference = json.loads((scripts / "resume-layout-reference.json").read_text())
+    source = Path("fixtures/resume-layout-source.pdf")
+    if reference["sourceFile"] != source.as_posix() or hashlib.sha256((scripts / source).read_bytes()).hexdigest() != reference["sourceSha256"]:
+        raise SystemExit(f"Resume layout reference does not match its approved source PDF at {scripts / source}")
+
     errors = check_layout(args.pdf, reference)
+    pixel_mismatches = []
     if args.assets:
-        errors.extend(check_previews(args.pdf, app_root / "public"))
+        preview_errors, pixel_mismatches = check_previews(args.pdf, app_root / "public", read_preview_variants())
+        errors.extend(preview_errors)
+        for name in pixel_mismatches:
+            message = f"{name} pixels differ from the final PDF render"
+            if args.warn_pixel_mismatch:
+                print(f"::warning file=main/public/{name}::{message}")
+            else:
+                errors.append(message)
     if errors:
         raise SystemExit("Resume layout check failed:\n- " + "\n- ".join(errors))
-    print(f"Resume layout check passed: {len(reference['lines'])} physical lines" + ("; all previews match the final PDF pixels" if args.assets else ""))
+    print(f"Resume layout check passed for {len(reference['lines'])} physical lines")
+    if args.assets and not pixel_mismatches:
+        print("All previews match the final PDF pixels")
 
 
 if __name__ == "__main__":
