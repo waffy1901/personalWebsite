@@ -29,6 +29,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Collect without publishing report data
@@ -41,7 +42,7 @@ jobs:
           # Reports, caches, and raw diagnostics stay off this public repository.
           status=0
           python3 -B scripts/engineering_report.py --repo "$GITHUB_REPOSITORY" \
-            --backfill --skip-dependabot --max-requests 800 --output-dir "$output_dir" \
+            --backfill --bulk --skip-dependabot --max-requests 800 --output-dir "$output_dir" \
             >/dev/null 2>&1 || status=$?
           case "$status" in
             0) echo "::notice::Engineering report collection completed for the configured sources." ;;

@@ -1,7 +1,7 @@
 """Collect private GitHub repository activity and publish a local report."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import ctypes
 from datetime import UTC, datetime, timedelta
 import errno
@@ -35,6 +35,23 @@ NEXT_LINK = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 DEPLOY_RELEASE = re.compile(r"deploy-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}")
 WORKFLOW_PATH = re.compile(r"\.github/workflows/[A-Za-z0-9._-]+\.ya?ml")
 STATE_LABEL = re.compile(r"[a-z][a-z_]{0,39}")
+DETAIL_BATCH = 50
+PULL_FIELDS = "... on PullRequest { number mergedAt baseRefOid headRefOid additions deletions }"
+ISSUE_FIELDS = """
+... on Issue {
+    number
+    timelineItems(first: 100, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) {
+        totalCount
+        pageInfo { hasNextPage }
+        nodes {
+            __typename
+            ... on ClosedEvent { id createdAt url }
+            ... on ReopenedEvent { id createdAt }
+        }
+    }
+}
+"""
+DEPLOYMENT_FIELDS = "... on Deployment { latestStatus { state } }"
 
 
 class Unavailable(Exception):
@@ -82,6 +99,7 @@ def read_token():
 class GitHub:
     def __init__(self, repo, token, max_wait=60, opener=None, sleep=time.sleep, now=time.time,
                  *, max_requests=4000):
+        self.repo = repo
         self.base = f"{API}/repos/{repo}"
         self.token = token
         self.max_wait = max_wait
@@ -109,17 +127,37 @@ class GitHub:
         return None
 
     def get(self, url):
+        return self.request(url)
+
+    def nodes(self, ids, fields):
+        query = f"query($ids: [ID!]!) {{ nodes(ids: $ids) {{ id __typename {fields} }} }}"
+        data, _ = self.request(
+            f"{API}/graphql",
+            body=json.dumps({"query": query, "variables": {"ids": ids}}).encode(),
+        )
+        if not isinstance(data, dict) or data.get("errors"):
+            raise Unavailable("GitHub GraphQL query failed")
+        payload = data.get("data")
+        nodes = payload.get("nodes") if isinstance(payload, dict) else None
+        if not isinstance(nodes, list) or len(nodes) != len(ids):
+            raise Unavailable("Incomplete GitHub GraphQL response")
+        return nodes
+
+    def request(self, url, *, body=None):
         if self.blocked_reason:
             raise Unavailable(self.blocked_reason)
         target = urlsplit(url)
         if (target.scheme, target.netloc) != ("https", "api.github.com"):
             raise Unavailable("GitHub pagination left the API origin")
-        request = Request(url, headers={
+        headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "personalWebsite-engineering-report",
-        })
+        }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        request = Request(url, data=body, headers=headers)
         for attempt in range(3):
             if self.requests >= self.max_requests:
                 self.blocked_reason = "GitHub request budget exhausted"
@@ -265,7 +303,70 @@ def read_churn(api, sha):
     }
 
 
-def pull_inventory(api):
+def git_output(checkout, *args, stdin=None):
+    env = {key: value for key, value in os.environ.items() if key not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_GRAFT_FILE=os.devnull)
+    try:
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(checkout), *args],
+            input=stdin, capture_output=True, check=True, timeout=60,
+            env=env,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Unavailable("Could not read the pinned Git history from the local checkout") from None
+
+
+def verify_git_history(checkout, inventory):
+    if git_output(checkout, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise Unavailable("Bulk backfill requires a full Git checkout")
+    history = git_output(checkout, "rev-list", "--timestamp", "--parents", inventory["sha"], "--")
+    observed = {}
+    for line in history.decode("ascii").splitlines():
+        seconds, sha, *parents = line.split()
+        observed[sha] = (int(seconds), len(parents) > 1)
+    expected = {
+        sha: (int(datetime.fromisoformat(commit["at"]).timestamp()), commit["merge"])
+        for sha, commit in inventory["commits"].items()
+    }
+    if observed != expected:
+        raise Unavailable("GitHub commit inventory does not match pinned local history")
+
+
+def git_churn(checkout, shas):
+    output = git_output(
+        checkout, "-c", "diff.renameLimit=0", "diff-tree", "--stdin", "--root", "--always",
+        "--numstat", "-z", "-r", "-M", "--no-ext-diff", "--no-textconv", "--diff-algorithm=myers",
+        stdin=("\n".join(shas) + "\n").encode("ascii"),
+    )
+    records = iter(output.split(b"\0"))
+    record = next(records)
+    counts = {}
+    for sha in shas:
+        if record != sha.encode("ascii"):
+            raise Unavailable("Git omitted a commit diff or returned it out of order")
+        raw = dict.fromkeys(("additions", "deletions", "file_touches"), 0)
+        eligible = raw.copy()
+        record = next(records, b"")
+        while b"\t" in record:
+            additions, deletions, path = record.split(b"\t", 2)
+            paths = [path] if path else [next(records, b""), next(records, b"")]
+            if not all(paths):
+                raise Unavailable("Invalid Git rename record")
+            added, deleted = (0, 0) if (additions, deletions) == (b"-", b"-") else (
+                nonnegative(int(additions)), nonnegative(int(deletions))
+            )
+            for totals in (raw, eligible) if not any(excluded(os.fsdecode(p)) for p in paths) else (raw,):
+                totals["additions"] += added
+                totals["deletions"] += deleted
+                totals["file_touches"] += 1
+            record = next(records, b"")
+        counts[sha] = {"raw": raw, "eligible": eligible}
+    if record or next(records, None) is not None or not output.endswith(b"\0"):
+        raise Unavailable("Unexpected Git diff records")
+    return counts
+
+
+def pull_inventory(api, node_ids=None):
     pulls = {}
     for row in api.rows("/pulls", state="all", sort="created", direction="asc"):
         number = nonnegative(row["number"])
@@ -284,6 +385,8 @@ def pull_inventory(api):
             "base": row["base"]["sha"],
             "head": row["head"]["sha"],
         }
+        if node_ids is not None:
+            node_ids[number] = row.get("node_id")
     return pulls
 
 
@@ -298,7 +401,7 @@ def pull_size(api, number, pull):
     return nonnegative(detail["additions"]) + nonnegative(detail["deletions"])
 
 
-def issue_inventory(api):
+def issue_inventory(api, node_ids=None):
     issues = {}
     for row in api.rows("/issues", state="all", sort="created", direction="asc"):
         if "pull_request" in row:
@@ -310,6 +413,8 @@ def issue_inventory(api):
             "updated": required_timestamp(row["updated_at"]),
             "state": row["state"],
         }
+        if node_ids is not None:
+            node_ids[number] = row.get("node_id")
     return issues
 
 
@@ -321,11 +426,17 @@ def issue_events(api, number, issue):
     ordered = [[event_id, *events[event_id]] for event_id in sorted(
         events, key=lambda event_id: (events[event_id][0], event_id)
     )]
+    return validate_issue_events(ordered, issue)
+
+
+def validate_issue_events(ordered, issue):
     state = "open"
     last_close = None
+    previous_at = issue["created"]
     for _, at, event in ordered:
-        if at < issue["created"] or (event == "closed") != (state == "open"):
+        if at < previous_at or (event == "closed") != (state == "open"):
             raise Unavailable("Issue timeline has inconsistent transitions")
+        previous_at = at
         state = "closed" if event == "closed" else "open"
         if state == "closed":
             last_close = at
@@ -341,11 +452,23 @@ def issue_events(api, number, issue):
 
 
 def workflow_inventory(api):
+    # Restart once if newly visible runs shift pagination during a walk.
+    for _ in range(2):
+        runs = walk_workflow_runs(api)
+        if runs is not None:
+            return runs
+    raise Unavailable("GitHub workflow run count changed on both inventory walks")
+
+
+def walk_workflow_runs(api):
     runs = {}
-    totals = set()
+    total = None
     # GitHub caps filtered searches at 1,000 runs. Walk the unfiltered inventory.
     for page in api.pages("/actions/runs"):
-        totals.add(nonnegative(page["total_count"]))
+        page_total = nonnegative(page["total_count"])
+        if total is not None and total != page_total:
+            return None
+        total = page_total
         if not isinstance(page["workflow_runs"], list):
             raise ValueError("Invalid GitHub workflow inventory")
         for row in page["workflow_runs"]:
@@ -369,7 +492,7 @@ def workflow_inventory(api):
                 "created": created, "updated": updated, "attempt": attempt,
                 "conclusion": conclusion if completed else None, "seconds": duration,
             }
-    if totals != {len(runs)}:
+    if total != len(runs):
         raise Unavailable("GitHub workflow run count changed or pagination was incomplete")
     return runs
 
@@ -384,11 +507,14 @@ def release_inventory(api):
     }
 
 
-def deployment_inventory(api):
-    return {
-        nonnegative(row["id"]): required_timestamp(row["created_at"])
-        for row in api.rows("/deployments")
-    }
+def deployment_inventory(api, node_ids=None):
+    deployments = {}
+    for row in api.rows("/deployments"):
+        key = nonnegative(row["id"])
+        deployments[key] = required_timestamp(row["created_at"])
+        if node_ids is not None:
+            node_ids[key] = row.get("node_id")
+    return deployments
 
 
 def deployment_state(api, deployment_id):
@@ -402,6 +528,115 @@ def deployment_state(api, deployment_id):
             if not STATE_LABEL.fullmatch(state):
                 raise ValueError("Invalid GitHub deployment state")
     return state
+
+
+def bulk_reader(keys, load, decode=lambda key, value: value):
+    values = {}
+    for offset in range(0, len(keys), DETAIL_BATCH):
+        batch = keys[offset:offset + DETAIL_BATCH]
+        try:
+            values.update(load(batch))
+        except Unavailable as error:
+            values.update(dict.fromkeys(batch, error))
+        except (KeyError, ValueError, TypeError):
+            values.update(dict.fromkeys(batch, Unavailable("Invalid bulk detail data")))
+
+    def read(key):
+        value = values[key]
+        if isinstance(value, Unavailable):
+            raise Unavailable(str(value))
+        return decode(key, value)
+
+    return read
+
+
+def graph_reader(api, keys, node_ids, kind, fields, decode):
+    counts = Counter(node_id for node_id in node_ids.values() if isinstance(node_id, str) and node_id)
+
+    def load(batch):
+        nodes = {}
+        valid = []
+        for key in batch:
+            node_id = node_ids[key]
+            if not isinstance(node_id, str) or counts[node_id] != 1:
+                nodes[key] = Unavailable("Missing or duplicate GitHub node ID")
+            else:
+                valid.append(key)
+        if valid:
+            ids = [node_ids[key] for key in valid]
+            for key, node_id, node in zip(valid, ids, api.nodes(ids, fields), strict=True):
+                if not isinstance(node, dict) or node.get("id") != node_id or node.get("__typename") != kind:
+                    node = Unavailable("Missing or mismatched GitHub GraphQL node")
+                nodes[key] = node
+        return nodes
+
+    return bulk_reader(keys, load, decode)
+
+
+def graph_pull_size(number, pull, node):
+    if (
+        nonnegative(node["number"]) != number
+        or required_timestamp(node["mergedAt"]) != pull["merged"]
+        or node["headRefOid"] != pull["head"]
+        or node["baseRefOid"] != pull["base"]
+    ):
+        raise Unavailable("Merged PR revision changed during collection")
+    return nonnegative(node["additions"]) + nonnegative(node["deletions"])
+
+
+def graph_issue_events(api, number, issue, node):
+    if nonnegative(node["number"]) != number:
+        raise Unavailable("Issue timeline does not match inventory identity")
+    timeline = node["timelineItems"]
+    rows = timeline["nodes"]
+    total = nonnegative(timeline["totalCount"])
+    has_more = total > 100
+    if (
+        not isinstance(rows, list) or len(rows) != min(total, 100)
+        or timeline["pageInfo"]["hasNextPage"] is not has_more
+    ):
+        raise Unavailable("Incomplete GitHub GraphQL issue timeline")
+    if has_more:
+        events = issue_events(api, number, issue)
+        if len(events) != total:
+            raise Unavailable("Issue timeline changed or REST pagination was incomplete")
+        return events
+
+    events = []
+    node_ids = set()
+    close_ids = set()
+    for row in rows:
+        node_id = row["id"]
+        if not isinstance(node_id, str) or not node_id or node_id in node_ids:
+            raise Unavailable("Invalid GitHub GraphQL issue event ID")
+        node_ids.add(node_id)
+        at = required_timestamp(row["createdAt"])
+        kind = row["__typename"]
+        if kind == "ClosedEvent":
+            # Report samples use the numeric event ID from GitHub's permalink.
+            match = re.fullmatch(
+                rf"https://github\.com/{re.escape(api.repo)}/issues/{number}#event-([1-9][0-9]*)",
+                row["url"], re.IGNORECASE | re.ASCII,
+            )
+            if not match or (event_id := int(match[1])) in close_ids:
+                raise Unavailable("Invalid GitHub issue closure URL")
+            close_ids.add(event_id)
+            events.append([event_id, at, "closed"])
+        elif kind == "ReopenedEvent":
+            events.append([node_id, at, "reopened"])
+        else:
+            raise Unavailable("Unexpected GitHub GraphQL issue event")
+    return validate_issue_events(events, issue)
+
+
+def graph_deployment_state(_key, node):
+    status = node["latestStatus"]
+    if status is None:
+        return "unreported"
+    state = status["state"]
+    if not isinstance(state, str) or not STATE_LABEL.fullmatch(state.lower()):
+        raise ValueError("Invalid GitHub deployment state")
+    return state.lower()
 
 
 ALERT_RESOLUTIONS = {"fixed": "fixed_at", "dismissed": "dismissed_at", "auto_dismissed": "auto_dismissed_at"}
@@ -440,15 +675,22 @@ def alert_inventory(api, endpoint):
     return alerts
 
 
-def collect(api, cache, as_of, *, skip_dependabot=False):
+def collect(api, cache, as_of, *, skip_dependabot=False, bulk_checkout=None):
     coverage = {}
     repository_created_at = None
+    bulk = bulk_checkout is not None
+    pull_ids = {} if bulk else None
+    issue_ids = {} if bulk else None
+    deployment_ids = {} if bulk else None
 
     def read_commits(api):
         nonlocal repository_created_at
         metadata = api.object("")
         repository_created_at = required_timestamp(metadata["created_at"])
-        return commit_inventory(api, metadata["default_branch"])
+        commits = commit_inventory(api, metadata["default_branch"])
+        if bulk:
+            verify_git_history(bulk_checkout, commits)
+        return commits
 
     def inventory(name, load):
         try:
@@ -461,11 +703,14 @@ def collect(api, cache, as_of, *, skip_dependabot=False):
         coverage[name] = {"status": "complete", "expected": count, "collected": count, "reason": None}
         return rows
 
-    def details(name, keys, revision, read):
+    def details(name, keys, revision, read, *, preload=None):
         if keys is None:
             coverage[name] = {"status": "unavailable", "expected": None, "collected": 0,
                               "reason": "Inventory unavailable"}
             return None
+        if bulk:
+            read = preload(keys)
+            revision = None
         previous = cache.get(name, {}) if revision is not None else {}
         current = {}
         reasons = defaultdict(int)
@@ -476,7 +721,7 @@ def collect(api, cache, as_of, *, skip_dependabot=False):
             if signature is not None and cached is not None and cached["revision"] == signature:
                 current[str(key)] = cached
                 continue
-            if forbidden:
+            if forbidden and not bulk:
                 reasons["GitHub HTTP 403"] += 1
                 continue
             try:
@@ -497,13 +742,13 @@ def collect(api, cache, as_of, *, skip_dependabot=False):
         return {key: current[str(key)]["value"] for key in keys if str(key) in current}
 
     commits = inventory("commits", read_commits)
-    pulls = inventory("pull_requests", pull_inventory)
-    issues = inventory("issues", issue_inventory)
+    pulls = inventory("pull_requests", lambda api: pull_inventory(api, pull_ids))
+    issues = inventory("issues", lambda api: issue_inventory(api, issue_ids))
     workflow_runs = inventory("workflow_runs", workflow_inventory)
     if workflow_runs:
         coverage["workflow_runs"]["earliest_at"] = min(run["created"] for run in workflow_runs.values())
     releases = inventory("releases", release_inventory)
-    deployments = inventory("deployments", deployment_inventory)
+    deployments = inventory("deployments", lambda api: deployment_inventory(api, deployment_ids))
     alerts = {}
     for name, endpoint in (("code_scanning", "/code-scanning/alerts"), ("dependabot", "/dependabot/alerts")):
         if name == "dependabot" and skip_dependabot:
@@ -527,6 +772,7 @@ def collect(api, cache, as_of, *, skip_dependabot=False):
         ],
         lambda sha: sha,
         lambda sha: read_churn(api, sha),
+        preload=lambda keys: bulk_reader(keys, lambda batch: git_churn(bulk_checkout, batch)),
     )
     sizes = details(
         "merged_pr_size",
@@ -535,12 +781,20 @@ def collect(api, cache, as_of, *, skip_dependabot=False):
         ],
         lambda number: [pulls[number][key] for key in ("merged", "base", "head")],
         lambda number: pull_size(api, number, pulls[number]),
+        preload=lambda keys: graph_reader(
+            api, keys, pull_ids, "PullRequest", PULL_FIELDS,
+            lambda number, node: graph_pull_size(number, pulls[number], node),
+        ),
     )
     events = details(
         "issue_lifecycle",
         None if issues is None else [number for number, issue in issues.items() if issue["created"] < as_of],
         lambda number: issues[number] if issues[number]["updated"] < as_of else None,
         lambda number: issue_events(api, number, issues[number]),
+        preload=lambda keys: graph_reader(
+            api, keys, issue_ids, "Issue", ISSUE_FIELDS,
+            lambda number, node: graph_issue_events(api, number, issues[number], node),
+        ),
     )
     deployment_states = details(
         "deployment_states",
@@ -550,6 +804,9 @@ def collect(api, cache, as_of, *, skip_dependabot=False):
         ),
         None,
         lambda key: deployment_state(api, key),
+        preload=lambda keys: graph_reader(
+            api, keys, deployment_ids, "Deployment", DEPLOYMENT_FIELDS, graph_deployment_state,
+        ),
     )
     activity = {
         "workflow_runs": workflow_runs, "releases": releases, "deployments": deployments,
@@ -653,9 +910,11 @@ def publish(directory, repo, cache, report):
         require_private(snapshot, stat.S_ISDIR)
         write_file(snapshot / "report.json", json.dumps(report, indent=2) + "\n")
         write_file(snapshot / "report.md", render_markdown(report))
-        write_file(cache_temp, json.dumps({"version": CACHE_VERSION, "repository": repo, "data": cache}) + "\n")
+        if cache is not None:
+            write_file(cache_temp, json.dumps({"version": CACHE_VERSION, "repository": repo, "data": cache}) + "\n")
         link_temp.symlink_to(snapshot.name, target_is_directory=True)
-        os.replace(cache_temp, directory / "cache.json")
+        if cache is not None:
+            os.replace(cache_temp, directory / "cache.json")
         os.replace(link_temp, directory / "current")
     except Exception:
         link_temp.unlink(missing_ok=True)
@@ -668,6 +927,7 @@ def main():
     parser.add_argument("--repo", default=PORTFOLIO_REPO, help="GitHub owner/name")
     parser.add_argument("--output-dir", type=Path, default=Path.home() / ".local/state/personalwebsite-engineering")
     parser.add_argument("--backfill", action="store_true", help="Re-read all details from GitHub")
+    parser.add_argument("--bulk", action="store_true", help="Use local Git history and batched GitHub details for a backfill")
     parser.add_argument("--max-wait", type=int, default=60, help="Total retry sleep budget in seconds")
     parser.add_argument("--max-requests", type=int, default=4000, help="Total GitHub HTTP request budget")
     parser.add_argument("--skip-dependabot", action="store_true", help="Mark Dependabot alerts as not collected")
@@ -679,6 +939,8 @@ def main():
         parser.error("--max-wait must be nonnegative")
     if args.max_requests <= 0:
         parser.error("--max-requests must be positive")
+    if args.bulk and not args.backfill:
+        parser.error("--bulk requires --backfill")
     ai_usage = None
     if args.ai_usage_file is not None:
         if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
@@ -701,14 +963,17 @@ def main():
                 raise Unavailable("Another collection is using this directory.") from None
             cache = load_cache(directory, args.repo, args.backfill)
             as_of = timestamp(datetime.now(UTC).isoformat(timespec="seconds"))
-            data = collect(api, cache, as_of, skip_dependabot=args.skip_dependabot)
+            data = collect(
+                api, cache, as_of, skip_dependabot=args.skip_dependabot,
+                bulk_checkout=ROOT if args.bulk else None,
+            )
             collected_at = timestamp(datetime.now(UTC).isoformat(timespec="seconds"))
             report = build_report(args.repo, as_of, *data, collected_at=collected_at)
             if ai_usage is not None:
                 _, _, pulls, issues, *_ = data
                 report["schema_version"] = 3
                 report["ai_usage"] = build_ai_usage(report, ai_usage, pulls, issues)
-            publish(directory, args.repo, cache, report)
+            publish(directory, args.repo, None if args.bulk else cache, report)
         print(f"Report published locally to {directory / 'current'}")
         incomplete = [
             name for name, item in data[-1].items() if item["status"] not in ("complete", "not_collected")
