@@ -39,7 +39,7 @@ The primary implementation PR never changes `main/package.json` or `main/package
 
 ## Weekly review
 
-The [Weekly semantic version review](../.github/workflows/semantic-version-review.yml) runs Mondays at 9:17 a.m. Eastern and supports manual runs from `main`. Its Actions summary compares the latest published semantic release tag with the run's exact `main` commit and links every intervening first-parent commit and associated merged PR.
+The [Weekly semantic version review](../.github/workflows/semantic-version-review.yml) runs Mondays at 9:17 a.m. Eastern and supports manual runs from `main`. The job log and run summary show the same recommendation, published version, and package version. The report compares the latest published semantic release tag with the run's exact `main` commit and links every intervening first-parent commit and associated merged PR.
 
 The review reads each PR's `Semantic Version Assessment` section. Use a single `Decision` line and include the full `base-sha...head-sha` range from the assessment. Missing, ambiguous, or stale assessments and commits without a verifiable merged PR require review. The highest applicable decision sets the proposed version when coverage is complete. A `release-carrier` contributes no bump, and a breaking change during `0.x` contributes a minor bump under this repository's policy.
 
