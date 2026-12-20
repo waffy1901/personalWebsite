@@ -1,7 +1,8 @@
 """Fixture coverage for the private engineering activity report."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from email.message import Message
+from functools import partial
 from http.client import HTTPResponse
 import io
 import json
@@ -1052,11 +1053,10 @@ class AIUsageTests(unittest.TestCase):
 class CLITests(unittest.TestCase):
     def run_report(self, directory, api, *options, actions=False):
         args = ["engineering_report.py", "--repo", REPO, "--output-dir", str(directory), *options]
+        github = patch("engineering_report.GitHub", return_value=api) if api is not None else nullcontext()
         with patch("sys.argv", args), patch.dict(os.environ, {"GITHUB_ACTIONS": str(actions).lower()}), patch(
             "engineering_report.read_token", return_value="fixture-secret"
-        ) as token, patch(
-            "engineering_report.GitHub", return_value=api
-        ), redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+        ) as token, github, redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
             old_mask = os.umask(0o077)
             try:
                 try:
@@ -1067,6 +1067,82 @@ class CLITests(unittest.TestCase):
                 return status, stdout.getvalue(), stderr.getvalue()
             finally:
                 os.umask(old_mask)
+
+    def test_cli_request_summary_uses_attempts_and_configured_budget(self):
+        responses = {
+            "": {"default_branch": "main", "created_at": at(1)},
+            "/branches/main": {"commit": {"sha": SHA_B}},
+            "/commits": [{"sha": SHA_B, "commit": {"committer": {"date": at(1)}}, "parents": [{}, {}]}],
+            "/actions/runs": {"total_count": 0, "workflow_runs": []},
+            "/deployments": [{"id": 1, "node_id": "private-node", "created_at": at(1)}],
+        }
+        graphql = {"data": {"nodes": [
+            {"id": "private-node", "__typename": "Deployment", "latestStatus": {"state": "success"}},
+        ]}}
+        for budget, fail_publication, expected_status, expected_attempts in (
+            (17, False, 0, 11),
+            (2, False, 3, 2),
+            (17, True, 1, 11),
+        ):
+            with self.subTest(budget=budget, status=expected_status), TemporaryDirectory() as directory:
+                output = Path(directory) / "private-report"
+                summary = Path(directory) / "summary.md"
+                summary.write_text("Previous summary\n")
+                requests = []
+                waits = []
+
+                def open_response(request, **kwargs):
+                    requests.append(request.get_method())
+                    if len(requests) == 1:
+                        raise http_error(502)
+                    if request.full_url == f"{API}/graphql":
+                        return Response(graphql)
+                    path = request.selector.split("?", 1)[0].removeprefix(f"/repos/{REPO}")
+                    return Response(responses.get(path, []))
+
+                publication = (
+                    patch("engineering_report.publish", side_effect=OSError("private diagnostic"))
+                    if fail_publication else nullcontext()
+                )
+                github = partial(GitHub, opener=open_response, sleep=waits.append)
+                with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), patch(
+                    "engineering_report.GitHub", side_effect=github
+                ), patch("engineering_report.verify_git_history"), publication:
+                    status, _, stderr = self.run_report(
+                        output, None, "--backfill", "--bulk", "--skip-dependabot",
+                        "--max-requests", str(budget), "--write-request-summary", actions=True,
+                    )
+                self.assertEqual(status, expected_status)
+                self.assertEqual(waits, [1])
+                self.assertEqual(len(requests), expected_attempts)
+                self.assertEqual(requests.count("POST"), 0 if expected_status == 3 else 1)
+                self.assertEqual(summary.read_text(), "Previous summary\n\n"
+                                 f"**{expected_attempts} / {budget}** GitHub API requests used.\n")
+                if expected_status == 3:
+                    report = json.loads((output / "current" / "report.json").read_text())
+                    self.assertEqual(report["coverage"]["commits"]["reason"], "GitHub request budget exhausted")
+                if fail_publication:
+                    self.assertIn("private diagnostic", stderr)
+
+    def test_cli_request_summary_requires_opt_in_and_known_count(self):
+        with TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary.md"
+            output = Path(directory) / "report"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                self.assertEqual(self.run_report(output, Fixture(), actions=True)[0], 0)
+                self.assertFalse(summary.exists())
+                with patch("engineering_report.build_opener", side_effect=OSError("private setup diagnostic")):
+                    self.assertEqual(self.run_report(output, None, "--write-request-summary", actions=True)[0], 1)
+                self.assertFalse(summary.exists())
+
+    def test_cli_unwritable_request_summary_preserves_status(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "report"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": directory}), patch(
+                "engineering_report.build_opener", return_value=SimpleNamespace(open=None)
+            ), patch("engineering_report.prepare_output", side_effect=OSError("private output diagnostic")):
+                status, _, stderr = self.run_report(output, None, "--write-request-summary", actions=True)
+            self.assertEqual((status, stderr), (1, "Engineering report failed: private output diagnostic\n"))
 
     def test_cli_bulk_requires_backfill_before_network_or_output(self):
         api = BulkFixture()

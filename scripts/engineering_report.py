@@ -930,6 +930,8 @@ def main():
     parser.add_argument("--bulk", action="store_true", help="Use local Git history and batched GitHub details for a backfill")
     parser.add_argument("--max-wait", type=int, default=60, help="Total retry sleep budget in seconds")
     parser.add_argument("--max-requests", type=int, default=4000, help="Total GitHub HTTP request budget")
+    parser.add_argument("--write-request-summary", action="store_true",
+                        help="Append only the GitHub request count and budget to GITHUB_STEP_SUMMARY")
     parser.add_argument("--skip-dependabot", action="store_true", help="Mark Dependabot alerts as not collected")
     parser.add_argument("--ai-usage-file", type=Path, help="Import a private, sanitized AI usage JSON snapshot locally")
     args = parser.parse_args()
@@ -950,6 +952,7 @@ def main():
         except InvalidUsage as error:
             parser.error(str(error))
     os.umask(0o077)
+    api = None
     try:
         api = GitHub(args.repo, read_token(), args.max_wait, max_requests=args.max_requests)
         directory = prepare_output(args.output_dir)
@@ -984,6 +987,15 @@ def main():
     except (Unavailable, OSError, ValueError, KeyError, TypeError) as error:
         print(f"Engineering report failed: {error}", file=sys.stderr)
         return 1
+    finally:
+        if args.write_request_summary and api is not None:
+            summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary_path:
+                try:
+                    with Path(summary_path).open("a", encoding="utf-8") as summary:
+                        summary.write(f"\n**{api.requests} / {api.max_requests}** GitHub API requests used.\n")
+                except OSError:
+                    pass  # Summary output must not change the collector's exit status.
     return 0
 
 
