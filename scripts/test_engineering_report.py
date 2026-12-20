@@ -19,7 +19,8 @@ from urllib.error import HTTPError, URLError
 from engineering_ai_usage import InvalidUsage, MAX_BYTES, build_ai_usage, parse_usage
 from engineering_metrics import PORTFOLIO_REPO, build_report, distribution, render_markdown, timestamp
 from engineering_report import (
-    API, GitHub, Unavailable, collect, issue_events, main, prepare_output, read_churn, workflow_inventory,
+    API, GitHub, Unavailable, collect, git_churn, issue_events, main, prepare_output, read_churn,
+    verify_git_history, workflow_inventory,
 )
 
 
@@ -62,6 +63,7 @@ class Fixture:
         ]
         self.issue = {"number": 4, "created_at": at(31, 22, 1), "closed_at": at(2, 2),
                       "updated_at": at(2, 2), "state": "closed"}
+        self.more_issues = []
         self.events = [
             {"id": 20, "event": "closed", "created_at": at(1)},
             {"id": 21, "event": "reopened", "created_at": at(2)},
@@ -95,7 +97,7 @@ class Fixture:
         yield from {
             "/commits": self.commits + self.commits[:1],
             "/pulls": self.prs + self.prs[:1],
-            "/issues": [{"number": 1, "pull_request": {}}, self.issue, self.issue],
+            "/issues": [{"number": 1, "pull_request": {}}, self.issue, self.issue, *self.more_issues],
             "/issues/4/events": list(reversed(self.events)) + self.events[:1],
             "/releases": self.releases,
             "/deployments": self.deployments,
@@ -123,6 +125,52 @@ class Fixture:
             {"filename": "main/public/portfolio.json", "additions": 5, "deletions": 0},
             {"filename": "relocated.js", "previous_filename": "vendor/old.js", "additions": 2, "deletions": 0},
         ]}
+
+
+class BulkFixture(Fixture):
+    repo = REPO
+
+    def __init__(self):
+        super().__init__()
+        self.prs[0]["node_id"] = "pull-1"
+        self.issue["node_id"] = "issue-4"
+        self.deployments = [{"id": 10, "node_id": "deployment-10", "created_at": at(1)}]
+        self.deployment_states = {10: [{"id": 101, "state": "success", "created_at": at(2)}]}
+        self.batches = []
+        self.graph = {
+            "pull-1": self.pull_node(self.prs[0]),
+            "issue-4": {"id": "issue-4", "__typename": "Issue", "number": 4,
+                        "timelineItems": self.timeline(self.events)},
+            "deployment-10": {"id": "deployment-10", "__typename": "Deployment",
+                              "latestStatus": {"state": "SUCCESS"}},
+        }
+
+    @staticmethod
+    def pull_node(pull):
+        return {
+            "id": pull["node_id"], "__typename": "PullRequest", "number": pull["number"],
+            "mergedAt": pull["merged_at"], "baseRefOid": pull["base"]["sha"], "headRefOid": pull["head"]["sha"],
+            "additions": 11, "deletions": 2,
+        }
+
+    @staticmethod
+    def timeline(events):
+        nodes = []
+        for event in events[:100]:
+            closed = event["event"] == "closed"
+            row = {
+                "id": f"opaque-{event['id']}", "createdAt": event["created_at"],
+                "__typename": "ClosedEvent" if closed else "ReopenedEvent",
+            }
+            if closed:
+                row["url"] = f"https://github.com/{REPO}/issues/4#event-{event['id']}"
+            nodes.append(row)
+        return {"totalCount": len(events), "pageInfo": {"hasNextPage": len(events) > 100}, "nodes": nodes}
+
+    def nodes(self, ids, _fields):
+        self.call("/graphql")
+        self.batches.append(ids)
+        return [self.graph.get(node_id) for node_id in ids]
 
 
 class Response(io.BytesIO):
@@ -155,6 +203,37 @@ def clipped_response(*, forbidden=False, retry_after=None, chunked=True):
 
 
 class GitHubTests(unittest.TestCase):
+    def test_graphql_shares_request_and_retry_budget_with_rest(self):
+        responses = iter([http_error(502), Response({"data": {"nodes": [{"id": "fixture-id"}]}})])
+        requests, waits = [], []
+
+        def open_response(request, **kwargs):
+            requests.append(request)
+            response = next(responses)
+            if isinstance(response, HTTPError):
+                raise response
+            return response
+
+        github = GitHub(REPO, "fixture", opener=open_response, sleep=waits.append, max_requests=2)
+        self.assertEqual(github.nodes(["fixture-id"], "... on Issue { number }"), [{"id": "fixture-id"}])
+        self.assertEqual(waits, [1])
+        for request in requests:
+            self.assertEqual((request.full_url, request.get_method()), (f"{API}/graphql", "POST"))
+            self.assertEqual(json.loads(request.data)["variables"], {"ids": ["fixture-id"]})
+        with self.assertRaisesRegex(Unavailable, "request budget exhausted"):
+            github.object("")
+
+    def test_graphql_rejects_errors_and_truncated_nodes(self):
+        for payload, reason in (
+            ({"data": {"nodes": [{"id": "fixture-id"}]}, "errors": [{"message": "private diagnostic"}]},
+             "GitHub GraphQL query failed"),
+            ({"data": {"nodes": []}}, "Incomplete GitHub GraphQL response"),
+        ):
+            with self.subTest(reason=reason):
+                github = GitHub(REPO, "fixture", opener=lambda *args, **kwargs: Response(payload))
+                with self.assertRaisesRegex(Unavailable, f"^{reason}$"):
+                    github.nodes(["fixture-id"], "... on Issue { number }")
+
     def test_pagination_keeps_params_and_rejects_off_origin(self):
         requests = []
         second = f"{API}/repositories/123/commits?page=2"
@@ -201,6 +280,64 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(runs[101]["attempt"], 2)
         self.assertEqual(runs[101]["seconds"], 7200)
         self.assertEqual(runs[101]["conclusion"], "success")
+
+    def test_workflow_inventory_restarts_from_page_one_and_discards_stale_rows(self):
+        first = f"{API}/repos/{REPO}/actions/runs?per_page=100"
+        second = f"{API}/repositories/123/actions/runs?per_page=100&page=2"
+        third = f"{API}/repositories/123/actions/runs?per_page=100&page=3"
+        responses = iter([
+            Response({"total_count": 2, "workflow_runs": [run(999, at(1))]},
+                     {"Link": f'<{second}>; rel="next"'}),
+            Response({"total_count": 3, "workflow_runs": [run(998, at(1))]},
+                     {"Link": f'<{third}>; rel="next"'}),
+            Response({"total_count": 3, "workflow_runs": [run(103, at(2)), run(102, at(2))]},
+                     {"Link": f'<{second}>; rel="next"'}),
+            Response({"total_count": 3, "workflow_runs": [run(101, at(1))]}),
+        ])
+        requests = []
+
+        def open_response(request, **kwargs):
+            requests.append(request.full_url)
+            return next(responses)
+
+        github = GitHub(REPO, "fixture", opener=open_response, max_requests=4)
+        self.assertEqual(set(workflow_inventory(github)), {101, 102, 103})
+        self.assertEqual(requests, [first, second, first, second])
+        self.assertEqual(github.requests, 4)
+
+    def test_workflow_inventory_stops_on_second_change_or_request_budget(self):
+        second = f"{API}/repositories/123/actions/runs?per_page=100&page=2"
+        for budget, expected_requests, reason in (
+            (10, 4, "count changed on both inventory walks"),
+            (2, 2, "request budget exhausted"),
+        ):
+            with self.subTest(budget=budget):
+                totals = iter([2, 3, 3, 4])
+
+                def open_response(request, **kwargs):
+                    return Response({"total_count": next(totals), "workflow_runs": []},
+                                    {"Link": f'<{second}>; rel="next"'})
+
+                github = GitHub(REPO, "fixture", opener=open_response, max_requests=budget)
+                with self.assertRaisesRegex(Unavailable, reason):
+                    workflow_inventory(github)
+                self.assertEqual(github.requests, expected_requests)
+
+    def test_workflow_inventory_does_not_restart_for_malformed_rows_or_api_error(self):
+        for response, failure in (
+            (Response({"total_count": 1, "workflow_runs": [run(None, at(1))]}), ValueError),
+            (http_error(404), Unavailable),
+        ):
+            with self.subTest(failure=failure):
+                def open_response(request, **kwargs):
+                    if isinstance(response, HTTPError):
+                        raise response
+                    return response
+
+                github = GitHub(REPO, "fixture", opener=open_response)
+                with self.assertRaises(failure):
+                    workflow_inventory(github)
+                self.assertEqual(github.requests, 1)
 
     def test_alert_pagination_follows_cursor_links(self):
         requests = []
@@ -309,6 +446,151 @@ class GitHubTests(unittest.TestCase):
         with patch.object(error, "read", side_effect=ConnectionResetError()):
             self.assertEqual(github.object(""), {})
         self.assertEqual(waits, [1])
+
+
+class BulkGitTests(unittest.TestCase):
+    def test_pinned_history_counts_roots_empty_commits_renames_and_binary_files(self):
+        with TemporaryDirectory() as directory:
+            checkout = Path(directory) / "checkout"
+            checkout.mkdir()
+
+            def git(*args, cwd=checkout):
+                return subprocess.check_output(
+                    ["git", "-C", str(cwd), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+                     "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+                    env={**os.environ, "GIT_AUTHOR_DATE": at(1), "GIT_COMMITTER_DATE": at(1)},
+                ).decode().strip()
+
+            git("init", "--quiet", "--initial-branch=main")
+            (checkout / "vendor").mkdir()
+            (checkout / "vendor/old.txt").write_text("moved\n")
+            (checkout / "data").write_bytes(b"\0binary")
+            odd_name = "\tline\nbreak.txt"
+            (checkout / odd_name).write_text("one\ntwo\n")
+            git("add", ".")
+            git("commit", "--quiet", "-m", "root")
+            root = git("rev-parse", "HEAD")
+            git("mv", "vendor/old.txt", "moved.txt")
+            (checkout / odd_name).write_text("one\nthree\nfour\n")
+            git("add", ".")
+            git("commit", "--quiet", "-m", "changes")
+            changed = git("rev-parse", "HEAD")
+            git("commit", "--quiet", "--allow-empty", "-m", "empty")
+            empty = git("rev-parse", "HEAD")
+            git("commit", "--quiet", "--allow-empty", "-m", "after the pinned tip")
+            commits = {sha: {"at": at(1), "merge": False} for sha in (root, changed, empty)}
+            inventory = {"sha": empty, "commits": commits}
+            verify_git_history(checkout, inventory)
+            self.assertEqual(git_churn(checkout, [empty, root, changed]), {
+                root: {
+                    "raw": {"additions": 3, "deletions": 0, "file_touches": 3},
+                    "eligible": {"additions": 2, "deletions": 0, "file_touches": 2},
+                },
+                changed: {
+                    "raw": {"additions": 2, "deletions": 1, "file_touches": 2},
+                    "eligible": {"additions": 2, "deletions": 1, "file_touches": 1},
+                },
+                empty: {kind: {"additions": 0, "deletions": 0, "file_touches": 0}
+                        for kind in ("raw", "eligible")},
+            })
+            with self.assertRaisesRegex(Unavailable, "does not match"):
+                verify_git_history(checkout, {**inventory, "commits": {empty: commits[empty]}})
+            with self.assertRaisesRegex(Unavailable, "Could not read the pinned Git history"):
+                verify_git_history(checkout, {**inventory, "sha": "0" * 40})
+            shallow = Path(directory) / "shallow"
+            git("clone", "--quiet", "--depth=1", checkout.as_uri(), str(shallow))
+            with self.assertRaisesRegex(Unavailable, "requires a full Git checkout"):
+                verify_git_history(shallow, inventory)
+
+
+class BulkReportTests(unittest.TestCase):
+    def setUp(self):
+        self.api = BulkFixture()
+        self.cache = {"commit_churn": {"sentinel": "existing REST cache"}}
+
+    def collect(self):
+        with patch("engineering_report.verify_git_history"), patch(
+            "engineering_report.git_churn", return_value={
+                SHA_A: {
+                    "raw": {"additions": 17, "deletions": 4, "file_touches": 5},
+                    "eligible": {"additions": 5, "deletions": 4, "file_touches": 1},
+                },
+            }
+        ) as churn:
+            report = build_report(REPO, AS_OF, *collect(self.api, self.cache, AS_OF, bulk_checkout=Path("/git")))
+            churn.assert_called_once_with(Path("/git"), [SHA_A])
+        self.assertEqual(self.cache, {"commit_churn": {"sentinel": "existing REST cache"}})
+        return report
+
+    def test_bulk_matches_rest_report_and_closure_sample_ids(self):
+        bulk = self.collect()
+        self.assertEqual(self.api.calls, INVENTORIES + ["/graphql"] * 3)
+        rest = build_report(REPO, AS_OF, *collect(self.api, {}, AS_OF))
+        self.assertEqual(bulk, rest)
+        self.assertEqual(bulk["samples"]["issue_closures"][0]["event_id"], 22)
+
+    def test_growing_history_uses_bounded_batches_for_all_detail_sources(self):
+        for i in range(1000):
+            number = 100 + i
+            pull = {**self.api.prs[0], "number": number, "node_id": f"pull-{number}"}
+            self.api.prs.append(pull)
+            self.api.graph[pull["node_id"]] = self.api.pull_node(pull)
+            issue_id = f"issue-{number}"
+            self.api.more_issues.append({
+                **self.api.issue, "number": number, "node_id": issue_id, "state": "open", "closed_at": None,
+            })
+            self.api.graph[issue_id] = {
+                "id": issue_id, "__typename": "Issue", "number": number, "timelineItems": self.api.timeline([]),
+            }
+            dep_id = f"deployment-{number}"
+            self.api.deployments.append({"id": number, "node_id": dep_id, "created_at": at(1)})
+            self.api.graph[dep_id] = {"id": dep_id, "__typename": "Deployment", "latestStatus": None}
+        report = self.collect()
+        self.assertEqual(self.api.calls, INVENTORIES + ["/graphql"] * 63)
+        self.assertEqual([len(batch) for batch in self.api.batches], ([50] * 20 + [1]) * 3)
+        for source in ("merged_pr_size", "issue_lifecycle", "deployment_states"):
+            self.assertEqual(report["coverage"][source], {
+                "status": "complete", "expected": 1001, "collected": 1001, "reason": None,
+            })
+
+    def test_missing_stale_or_invalid_details_are_incomplete(self):
+        self.api.graph["pull-1"]["headRefOid"] = SHA_A
+        self.api.graph["issue-4"]["timelineItems"]["totalCount"] += 1
+        self.api.graph["deployment-10"]["latestStatus"]["state"] = 17
+        self.api.deployments.append({"id": 11, "node_id": "not-found", "created_at": at(1)})
+        self.api.deployments.append({"id": 12, "created_at": at(1)})
+        report = self.collect()
+        for source in ("merged_pr_size", "issue_lifecycle", "deployment_states"):
+            self.assertEqual(report["coverage"][source]["status"], "unavailable")
+        states = report["coverage"]["deployment_states"]
+        self.assertIn("Missing or mismatched GitHub GraphQL node", states["reason"])
+        self.assertIn("Missing or duplicate GitHub node ID", states["reason"])
+        self.assertEqual(states["expected"], 3)
+        self.assertEqual(self.api.calls, INVENTORIES + ["/graphql"] * 3)
+
+    def test_invalid_closure_permalink_is_rejected(self):
+        self.api.graph["issue-4"]["timelineItems"]["nodes"][0]["url"] = (
+            "https://github.com/owner/wrong-repo/issues/4#event-20"
+        )
+        reason = self.collect()["coverage"]["issue_lifecycle"]["reason"]
+        self.assertIn("Invalid GitHub issue closure URL", reason)
+
+    def test_oversized_timeline_reads_complete_rest_history(self):
+        self.api.events = [
+            {"id": i, "created_at": at(2, 2), "event": "closed" if i % 2 else "reopened"}
+            for i in range(1, 102)
+        ]
+        self.api.graph["issue-4"]["timelineItems"] = self.api.timeline(self.api.events)
+        report = self.collect()
+        self.assertEqual(self.api.calls, INVENTORIES + ["/graphql", "/graphql", "/issues/4/events", "/graphql"])
+        issues = report["rollups"]["lifetime"]["issues"]
+        self.assertEqual((issues["closed"], issues["reopened"], issues["outstanding_end"]), (51, 50, 0))
+        self.assertEqual(report["samples"]["issue_closures"][0]["event_id"], 101)
+        # Losing the oldest close/reopen pair can preserve the final state and timestamp.
+        self.api.events = self.api.events[2:]
+        coverage = self.collect()["coverage"]["issue_lifecycle"]
+        self.assertEqual(coverage["status"], "unavailable")
+        self.assertIn("REST pagination was incomplete", coverage["reason"])
 
 
 class ReportTests(unittest.TestCase):
@@ -529,6 +811,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["coverage"]["workflow_runs"]["status"], "unavailable")
         self.assertIn("pagination", report["coverage"]["workflow_runs"]["reason"])
         self.assertIsNone(report["rollups"]["lifetime"]["ci_cd"]["workflow_runs"])
+        self.assertEqual(self.api.calls.count("/actions/runs"), 1)
 
     def test_release_provenance_and_latest_deployment_state(self):
         deploy_release = {
@@ -784,6 +1067,34 @@ class CLITests(unittest.TestCase):
                 return status, stdout.getvalue(), stderr.getvalue()
             finally:
                 os.umask(old_mask)
+
+    def test_cli_bulk_requires_backfill_before_network_or_output(self):
+        api = BulkFixture()
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "report"
+            status, _, stderr = self.run_report(output, api, "--bulk")
+            self.assertEqual(status, 2)
+            self.assertIn("--bulk requires --backfill", stderr)
+            self.assertEqual(api.calls, [])
+            self.assertFalse(output.exists())
+
+    def test_cli_bulk_incomplete_history_preserves_rest_cache_and_exit_contract(self):
+        api = BulkFixture()
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            self.assertEqual(self.run_report(output, api)[0], 0)
+            first = (output / "current").resolve()
+            cache = (output / "cache.json").read_bytes()
+            with patch("engineering_report.verify_git_history", side_effect=Unavailable("Fixture checkout missing")):
+                status, _, stderr = self.run_report(output, api, "--backfill", "--bulk")
+            self.assertEqual(status, 3)
+            self.assertIn("Incomplete GitHub coverage: commits, commit_churn", stderr)
+            current = (output / "current").resolve()
+            self.assertNotEqual(current, first)
+            report = json.loads((current / "report.json").read_text())
+            self.assertEqual(report["coverage"]["commits"]["reason"], "Fixture checkout missing")
+            self.assertEqual(report["coverage"]["merged_pr_size"]["status"], "complete")
+            self.assertEqual((output / "cache.json").read_bytes(), cache)
 
     def test_cli_publishes_private_pair_and_reuses_cache(self):
         api = Fixture()
