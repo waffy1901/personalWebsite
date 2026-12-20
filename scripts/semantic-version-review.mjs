@@ -159,6 +159,13 @@ export function formatReport({ repository, publishedVersion, packageVersion, bas
   return `${lines.join('\n')}\n`;
 }
 
+export async function writeReport(report, summaryPath, stdout = process.stdout) {
+  stdout.write(report);
+  if (summaryPath) {
+    await appendFile(summaryPath, report);
+  }
+}
+
 async function main() {
   const { GITHUB_REPOSITORY: repository, GITHUB_SHA, GITHUB_STEP_SUMMARY } = process.env;
   if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository)) {
@@ -177,11 +184,7 @@ async function main() {
   const assessments = firstParentRange(base, head).map((merge) =>
     assessMerge(repository, merge, githubList(repository, `commits/${merge.sha}/pulls`)));
   const report = formatReport({ repository, publishedVersion, packageVersion, base, head, assessments });
-  if (GITHUB_STEP_SUMMARY) {
-    await appendFile(GITHUB_STEP_SUMMARY, report);
-  } else {
-    process.stdout.write(report);
-  }
+  await writeReport(report, GITHUB_STEP_SUMMARY);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

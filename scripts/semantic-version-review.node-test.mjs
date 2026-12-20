@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { assessMerge, formatReport, recommendVersion, selectPublishedVersion } from './semantic-version-review.mjs';
+import { assessMerge, formatReport, recommendVersion, selectPublishedVersion, writeReport } from './semantic-version-review.mjs';
 
 const repository = 'waffy1901/personalWebsite';
 const base = 'b'.repeat(40);
@@ -97,4 +100,23 @@ test('recognizes a pending release carrier for an already recorded bump', () => 
   });
   assert.match(report, /Version bump already recorded/);
   assert.match(report, /ahead of the published release/);
+});
+
+test('prints the report once with or without an Actions summary and preserves existing summary text', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'semantic-version-review-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const summary = join(dir, 'summary.md');
+  await writeFile(summary, 'Existing summary\n');
+  const report = formatReport({
+    repository, publishedVersion: '0.5.1', packageVersion: '0.5.1', base, head,
+    assessments: [{ sha: head, number: 430, decision: 'none' }],
+  });
+
+  for (const path of [summary, undefined]) {
+    const output = [];
+    await writeReport(report, path, { write: (text) => output.push(text) });
+    assert.deepEqual(output, [report]);
+  }
+  assert.match(report, /\*\*Recommendation\*\* No bump/);
+  assert.equal(await readFile(summary, 'utf8'), `Existing summary\n${report}`);
 });
