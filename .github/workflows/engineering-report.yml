@@ -33,6 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Collect without publishing report data
+        id: collect-report
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -42,7 +43,8 @@ jobs:
           # Reports, caches, and raw diagnostics stay off this public repository.
           status=0
           python3 -B scripts/engineering_report.py --repo "$GITHUB_REPOSITORY" \
-            --backfill --bulk --skip-dependabot --max-requests 800 --write-request-summary \
+            --backfill --bulk --skip-dependabot --max-requests 800 \
+            --write-request-summary --warn-at-requests 400 \
             --output-dir "$output_dir" \
             >/dev/null 2>&1 || status=$?
           case "$status" in
@@ -51,3 +53,7 @@ jobs:
             *) echo "::error::Engineering report collection failed. Check runner setup and reproduce with the local command." ;;
           esac
           exit "$status"
+
+      - name: Warn on GitHub API request usage
+        if: ${{ !cancelled() && steps.collect-report.outputs.request_warning == 'true' }}
+        run: echo "::warning::Engineering report request usage reached the warning threshold. Check the job summary for the count and limit."

@@ -922,6 +922,15 @@ def publish(directory, repo, cache, report):
         raise
 
 
+def append_actions_file(variable, content):
+    if path := os.environ.get(variable):
+        try:
+            with Path(path).open("a", encoding="utf-8") as output:
+                output.write(content)
+        except OSError:
+            pass  # Actions metadata must not change the collector's exit status.
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=PORTFOLIO_REPO, help="GitHub owner/name")
@@ -931,7 +940,9 @@ def main():
     parser.add_argument("--max-wait", type=int, default=60, help="Total retry sleep budget in seconds")
     parser.add_argument("--max-requests", type=int, default=4000, help="Total GitHub HTTP request budget")
     parser.add_argument("--write-request-summary", action="store_true",
-                        help="Append only the GitHub request count and budget to GITHUB_STEP_SUMMARY")
+                        help="Append GitHub request usage to GITHUB_STEP_SUMMARY")
+    parser.add_argument("--warn-at-requests", type=int,
+                        help="Flag request usage at or above this threshold in Actions metadata")
     parser.add_argument("--skip-dependabot", action="store_true", help="Mark Dependabot alerts as not collected")
     parser.add_argument("--ai-usage-file", type=Path, help="Import a private, sanitized AI usage JSON snapshot locally")
     args = parser.parse_args()
@@ -941,6 +952,11 @@ def main():
         parser.error("--max-wait must be nonnegative")
     if args.max_requests <= 0:
         parser.error("--max-requests must be positive")
+    if args.warn_at_requests is not None:
+        if not args.write_request_summary:
+            parser.error("--warn-at-requests requires --write-request-summary")
+        if not 1 <= args.warn_at_requests <= args.max_requests:
+            parser.error("--warn-at-requests must be between 1 and --max-requests")
     if args.bulk and not args.backfill:
         parser.error("--bulk requires --backfill")
     ai_usage = None
@@ -989,13 +1005,11 @@ def main():
         return 1
     finally:
         if args.write_request_summary and api is not None:
-            summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-            if summary_path:
-                try:
-                    with Path(summary_path).open("a", encoding="utf-8") as summary:
-                        summary.write(f"\n**{api.requests} / {api.max_requests}** GitHub API requests used.\n")
-                except OSError:
-                    pass  # Summary output must not change the collector's exit status.
+            summary = f"\n**{api.requests} / {api.max_requests}** GitHub API requests used.\n"
+            if args.warn_at_requests is not None and api.requests >= args.warn_at_requests:
+                summary += f"\n**Warning**\n\nThe engineering report reached the {args.warn_at_requests}-request threshold.\n"
+                append_actions_file("GITHUB_OUTPUT", "request_warning=true\n")
+            append_actions_file("GITHUB_STEP_SUMMARY", summary)
     return 0
 
 
