@@ -1124,25 +1124,103 @@ class CLITests(unittest.TestCase):
                 if fail_publication:
                     self.assertIn("private diagnostic", stderr)
 
+    def test_cli_request_warning_preserves_collection_status_and_private_data(self):
+        for attempts, expected_status, expected_warning in (
+            (399, 0, False),
+            (400, 0, True),
+            (401, 0, True),
+            (800, 0, True),
+            (400, 1, True),
+            (800, 3, True),
+        ):
+            with self.subTest(attempts=attempts, status=expected_status), TemporaryDirectory() as directory:
+                output = Path(directory) / "private-report"
+                summary = Path(directory) / "summary.md"
+                summary.write_text("Previous summary\n")
+                step_output = Path(directory) / "step-output"
+                api = Fixture()
+                api.requests, api.max_requests = attempts, 800
+                if expected_status == 3:
+                    api.fail.add("/releases")
+                publication = (
+                    patch("engineering_report.publish", side_effect=OSError("private diagnostic"))
+                    if expected_status == 1 else nullcontext()
+                )
+                with patch.dict(os.environ, {
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                    "GITHUB_OUTPUT": str(step_output),
+                }), publication:
+                    status, _, stderr = self.run_report(
+                        output, api, "--max-requests", "800", "--write-request-summary",
+                        "--warn-at-requests", "400", actions=True,
+                    )
+                self.assertEqual(status, expected_status)
+                expected_summary = f"Previous summary\n\n**{attempts} / 800** GitHub API requests used.\n"
+                if expected_warning:
+                    expected_summary += "\n**Warning**\n\nThe engineering report reached the 400-request threshold.\n"
+                    self.assertEqual(step_output.read_text(), "request_warning=true\n")
+                else:
+                    self.assertFalse(step_output.exists())
+                self.assertEqual(summary.read_text(), expected_summary)
+                if expected_status == 1:
+                    self.assertIn("private diagnostic", stderr)
+
     def test_cli_request_summary_requires_opt_in_and_known_count(self):
         with TemporaryDirectory() as directory:
             summary = Path(directory) / "summary.md"
+            step_output = Path(directory) / "step-output"
             output = Path(directory) / "report"
-            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
-                self.assertEqual(self.run_report(output, Fixture(), actions=True)[0], 0)
+            api = Fixture()
+            api.requests, api.max_requests = 400, 800
+            with patch.dict(os.environ, {
+                "GITHUB_STEP_SUMMARY": str(summary),
+                "GITHUB_OUTPUT": str(step_output),
+            }):
+                self.assertEqual(self.run_report(output, api, actions=True)[0], 0)
                 self.assertFalse(summary.exists())
+                self.assertEqual(self.run_report(output, api, "--write-request-summary", actions=True)[0], 0)
+                self.assertEqual(summary.read_text(), "\n**400 / 800** GitHub API requests used.\n")
+                summary.unlink()
                 with patch("engineering_report.build_opener", side_effect=OSError("private setup diagnostic")):
-                    self.assertEqual(self.run_report(output, None, "--write-request-summary", actions=True)[0], 1)
+                    status, _, _ = self.run_report(
+                        output, None, "--write-request-summary", "--warn-at-requests", "400", actions=True,
+                    )
+                    self.assertEqual(status, 1)
                 self.assertFalse(summary.exists())
+                self.assertFalse(step_output.exists())
 
-    def test_cli_unwritable_request_summary_preserves_status(self):
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "report"
-            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": directory}), patch(
-                "engineering_report.build_opener", return_value=SimpleNamespace(open=None)
-            ), patch("engineering_report.prepare_output", side_effect=OSError("private output diagnostic")):
-                status, _, stderr = self.run_report(output, None, "--write-request-summary", actions=True)
-            self.assertEqual((status, stderr), (1, "Engineering report failed: private output diagnostic\n"))
+    def test_cli_unwritable_actions_metadata_preserves_status(self):
+        for unwritable in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"):
+            with self.subTest(unwritable=unwritable), TemporaryDirectory() as directory:
+                output = Path(directory) / "report"
+                files = {name: str(Path(directory) / name) for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
+                files[unwritable] = directory
+                api = Fixture()
+                api.requests, api.max_requests = 400, 800
+                with patch.dict(os.environ, files), patch(
+                    "engineering_report.publish", side_effect=OSError("private publication diagnostic")
+                ):
+                    status, _, stderr = self.run_report(
+                        output, api, "--write-request-summary", "--warn-at-requests", "400", actions=True,
+                    )
+                self.assertEqual((status, stderr), (1, "Engineering report failed: private publication diagnostic\n"))
+                if unwritable == "GITHUB_STEP_SUMMARY":
+                    self.assertEqual(Path(files["GITHUB_OUTPUT"]).read_text(), "request_warning=true\n")
+                else:
+                    self.assertIn("**Warning**", Path(files["GITHUB_STEP_SUMMARY"]).read_text())
+
+    def test_cli_request_warning_requires_summary_and_within_budget_threshold(self):
+        for arguments, diagnostic in (
+            (("--warn-at-requests", "400"), "requires --write-request-summary"),
+            (("--write-request-summary", "--warn-at-requests", "0"), "must be between 1 and --max-requests"),
+            (("--write-request-summary", "--warn-at-requests", "801"), "must be between 1 and --max-requests"),
+        ):
+            with self.subTest(arguments=arguments), TemporaryDirectory() as directory:
+                output = Path(directory) / "report"
+                status, _, stderr = self.run_report(output, None, "--max-requests", "800", *arguments)
+                self.assertEqual(status, 2)
+                self.assertIn(diagnostic, stderr)
+                self.assertFalse(output.exists())
 
     def test_cli_bulk_requires_backfill_before_network_or_output(self):
         api = BulkFixture()
