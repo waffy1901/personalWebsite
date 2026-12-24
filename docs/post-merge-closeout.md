@@ -128,7 +128,7 @@ or accessibility claims.
 
 Version 1 has no trusted Browser or External account evidence IDs. Such a required
 class in the issue/map or Project `Evidence needed` blocks automatic closure.
-The advisory production browser job is excluded from the catalog. Use manual
+The `Production browser smoke` job is excluded from the catalog. Use manual
 closeout for requirements such as layout behavior, mobile Safari/iOS, analytics
 receipt, and real contact delivery.
 
@@ -248,7 +248,7 @@ service/dependency is needed. Missing credentials produce a pending summary with
 no comments, closures, or Project mutations.
 
 An exact-PR/SHA merge approval must acknowledge automatic deploy validation,
-deploy tag/release creation, advisory browser checks, and eligible automatic issue
+deploy tag/release creation, the `Production browser smoke` job, and eligible automatic issue
 closeout. No extra manual "close it" prompt is needed for the bounded automatic
 path. Manual issue work continues to require its own matching grant.
 

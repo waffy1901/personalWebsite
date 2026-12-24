@@ -55,7 +55,7 @@ Ruleset `21251257` is actively enforced for the default branch
 
 Do not add a required Netlify Deploy Preview, Netlify deployment, production
 browser, or other third-party status check. The production browser smoke in
-`.github/workflows/release-on-deploy.yml` remains an additional advisory lane
+`.github/workflows/release-on-deploy.yml` runs as a non-blocking job
 after the production deployment and release are created.
 
 Each required status check uses its exact context and the GitHub Actions app
@@ -225,8 +225,7 @@ named human grant:
 
 1. Merge the reviewed repository PR only after a separate `MERGE_PR` grant that
    names its exact reviewed SHA and acknowledges the automatic Netlify deploy,
-   verification, deploy tag, GitHub Release, and advisory production-browser
-   consequences.
+   verification, deploy tag, GitHub Release, and `Production browser smoke` job.
 2. Confirm a representative pull request has reported all four exact job names,
    verify each check run's app slug is `github-actions`, refresh its
    app/integration ID, and confirm CodeQL has produced results. Do not configure

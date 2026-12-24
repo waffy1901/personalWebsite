@@ -289,9 +289,9 @@ class CloseoutTests(unittest.TestCase):
         self.api.site_value["published_deploy"]["deploy_ssl_url"] = "http://unsafe.invalid/path"
         self.assert_pending_without_writes()
 
-    def test_advisory_browser_does_not_supply_evidence(self):
+    def test_production_browser_smoke_does_not_supply_evidence(self):
         self.api.contract["evidence_needed"].append("Browser")
-        self.api.jobs.append({"id": 88, "name": "Advisory production browser smoke", "conclusion": "success"})
+        self.api.jobs.append({"id": 88, "name": "Production browser smoke", "conclusion": "success"})
         self.assert_pending_without_writes()
 
     def test_project_external_account_cannot_be_omitted(self):

@@ -353,11 +353,11 @@ The production site is available at [waffy.dev](https://waffy.dev/).
 
 After the required checks pass, the release workflow waits for the corresponding
 Netlify production deployment, then blocks release creation on live route,
-security-header, CSP, and public-artifact validation. A telemetry-safe Playwright
-job runs after release creation as an advisory check; its failure uploads browser
-evidence but does not currently invalidate the release. Keep that lane advisory
-until five consecutive production deployments pass without a retry-only success
-or another flaky result, then consider making it blocking.
+security-header, CSP, and public-artifact validation. The non-blocking
+**Production browser smoke** job runs telemetry-safe Playwright checks after
+release creation and uploads evidence on failure. Consider making the job
+blocking after five consecutive production deployments pass without a
+retry-only success or another flaky result.
 
 Release tags use the following format:
 
