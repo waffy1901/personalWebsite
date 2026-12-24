@@ -159,6 +159,8 @@ Run these commands from the repository root:
 | `npm run test:deployed-artifacts` | Run mocked deployed artifact checker fixtures |
 | `npm run test:bundle-budgets` | Run synthetic JS/CSS byte-budget checker fixtures |
 | `npm run check:bundle-budgets` | Enforce JS/CSS raw and gzip limits after a production build |
+| `npm run test:image-gps` | Run synthetic image metadata checker fixtures |
+| `npm run check:image-gps` | Fail if portfolio images contain GPS metadata |
 | `npm run build` | Create the production build |
 | `npm run preview` | Preview the production build locally |
 
@@ -173,6 +175,16 @@ npm run test:performance:first-navigation
 ```
 
 These suites use mocked responses, controlled data, and a loopback-only HTTP server. They do not launch a browser or Lighthouse, sweep real links, or validate production headers, artifacts, or providers. Scheduled reports and post-merge production checks retain that separate evidence role.
+
+Portfolio integrity checks images in `main/src` and `main/public` for GPS
+metadata. It fails if it finds GPS tags or cannot inspect an image. Logs show
+affected paths and omit metadata values.
+
+Run `npm run check:image-gps` **before committing** new images to keep location
+data out of Git history. PR checks run after the push. On macOS or Linux, make
+sure Perl is available and run `npm ci --ignore-scripts` at the repository root
+to install the pinned ExifTool package. Run `npm run test:image-gps` to exercise
+the checker with synthetic images.
 
 The blocking `Main PR CI / Verify app` lane also runs bundle-budget fixtures and
 checks JavaScript/CSS raw and per-file gzip bytes after its normal production
