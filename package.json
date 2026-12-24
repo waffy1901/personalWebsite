@@ -43,6 +43,7 @@
     "test:image-gps": "node --test scripts/check-image-gps.node-test.mjs"
   },
   "devDependencies": {
-    "exiftool-vendored.pl": "13.69.0"
+    "exiftool-vendored.pl": "13.69.0",
+    "saxes": "6.0.0"
   }
 }

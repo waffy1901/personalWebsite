@@ -98,6 +98,53 @@ test("rejects partial or zero GPS EXIF and XMP, including PNG payloads in icons"
   assert.equal(result.stdout, "")
 })
 
+test("checks the GPS-tagged backup left by a default ExifTool rewrite", (t) => {
+  const f = fixture(t)
+  const image = f.write("main/public/photo.jpg", jpeg, `-GPS:GPSMapDatum=${privateValue}`)
+  const rewrite = spawnSync(exiftool, ["-config", "", "-GPS:all=", image])
+  assert.equal(rewrite.status, 0)
+
+  const result = f.run()
+  assert.equal(result.status, 1)
+  assert.equal(result.stderr, 'Image GPS check FAIL\nGPS metadata found in "main/public/photo.jpg_original"\n')
+})
+
+test("checks binary image signatures regardless of extension and rejects malformed backups", (t) => {
+  const f = fixture(t)
+  for (const [relative, bytes] of [
+    ["main/public/photo.txt", jpeg],
+    ["main/src/nested/pixel", png],
+    ["main/public/pixel.bin", webp],
+  ]) {
+    const original = f.write("outside/image", bytes, `-XMP-exif:GPSMapDatum=${privateValue}`)
+    f.write(relative, fs.readFileSync(original))
+  }
+  f.write("main/public/broken.JPG_ORIGINAL", privateValue)
+
+  const result = f.run()
+  assert.equal(result.status, 1)
+  assert.equal(result.stderr, [
+    "Image GPS check FAIL",
+    'Could not read image metadata in "main/public/broken.JPG_ORIGINAL"',
+    'GPS metadata found in "main/public/photo.txt"',
+    'GPS metadata found in "main/public/pixel.bin"',
+    'GPS metadata found in "main/src/nested/pixel"',
+    "",
+  ].join("\n"))
+})
+
+test("counts clean image backups and renamed images but skips ordinary assets", (t) => {
+  const f = fixture(t)
+  f.write("main/public/photo.jpg_original", jpeg)
+  f.write("main/src/nested/pixel", png)
+  f.write("main/public/clean.txt", jpeg)
+  f.write("main/public/resume.pdf", "%PDF-1.7\n")
+  f.write("main/public/index.html", "<!doctype html><html></html>")
+  f.write("main/src/index.js", "const header = 'RIFF....WEBP'")
+
+  assert.deepEqual(checkImageGps({ root: f.root }), { count: 3, failures: [] })
+})
+
 test("fails closed on empty inventory, unreadable metadata and an unavailable parser", (t) => {
   const f = fixture(t)
   assert.throws(() => checkImageGps({ root: f.root }), /No portfolio images found/)
@@ -113,4 +160,60 @@ test("rejects symlinks before inspecting image metadata", (t) => {
   const outside = f.write("outside/pixel.png", png)
   fs.symlinkSync(outside, path.join(f.root, "main/public/linked.png"))
   assert.throws(() => checkImageGps({ root: f.root }), /Symbolic link in image source tree "main\/public\/linked.png"/)
+})
+
+function svgWithImages(content) {
+  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <image href="data:image/png;base64,${png.toString("base64")}"/>
+    ${content}
+  </svg>`)
+}
+
+test("accepts clean inline JPEGs in SVG and compressed SVG backups", (t) => {
+  const f = fixture(t)
+  const svg = svgWithImages(`<image xlink:href="data:image/jpeg;base64,${jpeg.toString("base64")}"/>`)
+  f.write("main/src/clean.svg", svg)
+  f.write("main/public/clean.svgz", gzipSync(svg))
+  f.write("main/public/clean.svgz_original", gzipSync(svg))
+  assert.deepEqual(checkImageGps({ root: f.root }), { count: 3, failures: [] })
+})
+
+test("rejects GPS inside inline JPEGs in SVG, SVGZ and nested SVG without logging their data", (t) => {
+  const f = fixture(t)
+  const tagged = f.write("outside/tagged.jpg", jpeg, `-GPS:GPSMapDatum=${privateValue}`)
+  const encoded = fs.readFileSync(tagged).toString("base64")
+  const svg = svgWithImages(`<image xlink:href="data:image/jpeg;base64,${encoded}"/>`)
+  f.write("main/public/inline.svg", svg)
+  f.write("main/public/inline.svgz", gzipSync(svg))
+  f.write("main/public/renamed.data", Buffer.concat([Buffer.from('<?xml version="1.0"?>\n'), svg]))
+  f.write("main/src/escaped.svg", svgWithImages(
+    `<image href='d&#97;ta:image/jpeg;base64,${encoded.slice(0, 32)}&#10;${encoded.slice(32)}'/>`,
+  ))
+  f.write("main/src/nested.svg", svgWithImages(
+    `<image href="data:image/svg+xml;base64,${svg.toString("base64")}"/>`,
+  ))
+  const result = f.run()
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, "")
+  assert.equal(result.stderr, [
+    "Image GPS check FAIL",
+    'GPS metadata found in "main/public/inline.svg"',
+    'GPS metadata found in "main/public/inline.svgz"',
+    'GPS metadata found in "main/public/renamed.data"',
+    'GPS metadata found in "main/src/escaped.svg"',
+    'GPS metadata found in "main/src/nested.svg"',
+    "",
+  ].join("\n"))
+})
+
+test("fails closed on malformed, unsupported or excessive inline images", (t) => {
+  const f = fixture(t)
+  f.write("main/src/broken.svg", svgWithImages(`<image href="data:image/jpeg;base64,${privateValue}"/>`))
+  f.write("main/src/style.svg", svgWithImages(`<style>rect { fill: url(data:image/png;base64,${privateValue}) }</style>`))
+  f.write("main/src/many.svg", svgWithImages(`<image href="data:image/png;base64,${png.toString("base64")}"/>`.repeat(32)))
+  assert.deepEqual(checkImageGps({ root: f.root }).failures, [
+    'Could not read image metadata in "main/src/broken.svg"',
+    'Could not read image metadata in "main/src/many.svg"',
+    'Could not read image metadata in "main/src/style.svg"',
+  ])
 })

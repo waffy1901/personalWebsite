@@ -3,16 +3,29 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { gunzipSync } from "node:zlib"
+import { SaxesParser } from "saxes"
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url))
 const bundledExifTool = path.join(repositoryRoot, "node_modules/exiftool-vendored.pl/bin/exiftool")
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex")
+const maxSvgBytes = 64 * 1024 * 1024
+const maxInlineImages = 32
 const imageExtensions = new Set([
   ".apng", ".avif", ".bmp", ".cur", ".dib", ".dng", ".gif", ".heic", ".heif",
   ".icns", ".ico", ".j2c", ".j2k", ".jfif", ".jp2", ".jpe", ".jpeg", ".jpg",
   ".jpm", ".jpx", ".jxl", ".jxr", ".png", ".psd", ".svg", ".svgz", ".tif",
   ".tiff", ".webp",
 ])
+const imageSignatures = [
+  "ffd8ff", // JPEG
+  "474946383761", "474946383961", // GIF
+  "49492a00", "4d4d002a", "49492b00", "4d4d002b", // TIFF and BigTIFF
+  "00000100", "00000200", // ICO and CUR
+  "69636e73", "3842505300", // ICNS and PSD
+  "ff4fff51", "0000000c6a5020200d0a870a", // JPEG 2000
+  "ff0a", "0000000c4a584c200d0a870a", // JPEG XL
+  "4949bc01", // JPEG XR
+].map((hex) => Buffer.from(hex, "hex"))
 
 function readDirectory(root, relative) {
   const directory = path.join(root, relative)
@@ -26,6 +39,38 @@ function readDirectory(root, relative) {
   throw new Error(`Expected a regular image source directory at ${JSON.stringify(relative)}`)
 }
 
+function imageExtension(name) {
+  // ExifTool keeps the original image next to a rewritten file by default.
+  return path.extname(name.toLowerCase().replace(/_original$/, ""))
+}
+
+function hasImageSignature(root, relative) {
+  // Read just enough for common binary headers and an optional XML declaration.
+  const header = Buffer.alloc(1024)
+  let length
+  try {
+    const fd = fs.openSync(path.join(root, relative), "r")
+    try {
+      length = fs.readSync(fd, header)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    throw new Error(`Cannot read file header in ${JSON.stringify(relative)}`)
+  }
+
+  const bytes = header.subarray(0, length)
+  if (bytes.subarray(0, pngSignature.length).equals(pngSignature)
+    || imageSignatures.some((signature) => bytes.subarray(0, signature.length).equals(signature))) {
+    return true
+  }
+  const prefix = bytes.toString("latin1", 0, 16)
+  return (prefix.startsWith("RIFF") && prefix.startsWith("WEBP", 8))
+    || (prefix.startsWith("BM") && prefix.startsWith("\0\0\0\0", 6))
+    || /^ftyp(?:avif|avis|heic|heix|hevc|hevx|mif1|msf1|jp2 |jpx |jpm )/.test(prefix.slice(4))
+    || /^\s*(?:<\?xml\b[^>]*>\s*)?(?:<!DOCTYPE\s+svg\b|<svg[\s/>])/i.test(bytes.toString("utf8"))
+}
+
 function collectImages(root, directory, images) {
   for (const entry of readDirectory(root, directory)) {
     const relative = path.join(directory, entry.name)
@@ -34,10 +79,12 @@ function collectImages(root, directory, images) {
     }
     if (entry.isDirectory()) {
       collectImages(root, relative, images)
-    } else if (imageExtensions.has(path.extname(entry.name).toLowerCase())) {
-      if (!entry.isFile()) {
-        throw new Error(`Expected a regular image file at ${JSON.stringify(relative)}`)
-      }
+      continue
+    }
+    if (!entry.isFile()) {
+      throw new Error(`Expected a regular file at ${JSON.stringify(relative)}`)
+    }
+    if (imageExtensions.has(imageExtension(entry.name)) || hasImageSignature(root, relative)) {
       images.push(relative)
     }
   }
@@ -72,27 +119,70 @@ function readImageMetadata(exiftool, imagePath, input) {
   return null
 }
 
-function scanImage(exiftool, imagePath) {
-  if (path.extname(imagePath).toLowerCase() === ".svgz") {
-    let svg
+// ExifTool reads SVG metadata but does not inspect images inside data URLs.
+// Parse XML first so character references and namespaced attributes work.
+function inlineImages(svg, budget) {
+  const images = []
+  const parser = new SaxesParser()
+  function rejectUninspectedData(value) {
+    if (/data:image\/|url\(\s*["']?data:/i.test(value)) throw new Error("Unsupported inline image")
+  }
+  parser.on("attribute", ({ name, value }) => {
+    const url = value.trim().replace(/[\t\n\r]/g, "")
+    if (!/(^|:)(href|src)$/i.test(name) || !/^data:/i.test(url)) {
+      rejectUninspectedData(url)
+      return
+    }
+    if (--budget.remaining < 0) throw new Error("Too many inline images")
+    const comma = url.indexOf(",")
+    if (comma < 0 || !/;base64$/i.test(url.slice(0, comma))) throw new Error("Unsupported data URL")
+    const encoded = decodeURIComponent(url.slice(comma + 1)).replace(/\s/g, "")
+    if (!/^[a-z0-9+/]+={0,2}$/i.test(encoded) || encoded.length % 4 === 1) {
+      throw new Error("Invalid image data")
+    }
+    images.push(Buffer.from(encoded, "base64"))
+  })
+  parser.on("text", rejectUninspectedData)
+  parser.on("cdata", rejectUninspectedData)
+  parser.write(new TextDecoder("utf-8", { fatal: true }).decode(svg)).close()
+  return images
+}
+
+function scanImage(exiftool, imagePath, input, budget = { remaining: maxInlineImages }) {
+  const compressed = imageExtension(imagePath) === ".svgz"
+  if (compressed) {
     try {
-      svg = gunzipSync(fs.readFileSync(imagePath), { maxOutputLength: 64 * 1024 * 1024 })
+      if (fs.statSync(imagePath).size > maxSvgBytes) return null
+      input = gunzipSync(fs.readFileSync(imagePath), { maxOutputLength: maxSvgBytes })
     } catch {
       return null
     }
-    const metadata = readImageMetadata(exiftool, "-", svg)
-    return metadata?.type === "SVG" ? metadata : null
   }
 
-  const metadata = readImageMetadata(exiftool, imagePath)
-  if (!metadata || metadata.hasGps || !["ICO", "CUR"].includes(metadata.type)) {
+  const metadata = readImageMetadata(exiftool, input ? "-" : imagePath, input)
+  if (!metadata || (compressed && metadata.type !== "SVG")) return null
+  if (metadata.hasGps) return metadata
+  if (metadata.type === "SVG") {
+    let images
+    try {
+      if (!input && fs.statSync(imagePath).size > maxSvgBytes) return null
+      images = inlineImages(input ?? fs.readFileSync(imagePath), budget)
+    } catch {
+      // XML and URL parsing errors can include the original payload.
+      return null
+    }
+    for (const image of images) {
+      const embedded = scanImage(exiftool, "-", image, budget)
+      if (!embedded || embedded.hasGps) return embedded
+    }
     return metadata
   }
+  if (!["ICO", "CUR"].includes(metadata.type)) return metadata
 
   // ExifTool inspects the icon directory, so check embedded PNG images too.
   let icon
   try {
-    icon = fs.readFileSync(imagePath)
+    icon = input ?? fs.readFileSync(imagePath)
   } catch {
     return null
   }

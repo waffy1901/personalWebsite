@@ -177,13 +177,19 @@ npm run test:performance:first-navigation
 These suites use mocked responses, controlled data, and a loopback-only HTTP server. They do not launch a browser or Lighthouse, sweep real links, or validate production headers, artifacts, or providers. Scheduled reports and post-merge production checks retain that separate evidence role.
 
 Portfolio integrity checks images in `main/src` and `main/public` for GPS
-metadata. It fails if it finds GPS tags or cannot inspect an image. Logs show
-affected paths and omit metadata values.
+metadata. It recognizes image extensions, common file signatures and ExifTool
+backups such as `photo.jpg_original`. It also checks base64 images embedded
+in SVG and SVGZ files. The check fails on GPS tags or unreadable images and
+reports affected paths without printing metadata values.
+
+Keep SVG files under 64 MiB after decompression and use at most 32 inline
+images per file, including nested images. Use separate image files for larger
+assets or unsupported inline formats such as CSS data URLs.
 
 Run `npm run check:image-gps` **before committing** new images to keep location
 data out of Git history. PR checks run after the push. On macOS or Linux, make
 sure Perl is available and run `npm ci --ignore-scripts` at the repository root
-to install the pinned ExifTool package. Run `npm run test:image-gps` to exercise
+to install the pinned ExifTool and XML parser. Run `npm run test:image-gps` to exercise
 the checker with synthetic images.
 
 The blocking `Main PR CI / Verify app` lane also runs bundle-budget fixtures and
