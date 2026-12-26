@@ -29,7 +29,7 @@ _spec.loader.exec_module(_deployment_evidence)
 REPO = "waffy1901/personalWebsite"
 PROJECT_URL = "https://github.com/users/waffy1901/projects/2"
 UPSTREAM = ".github/workflows/release-on-deploy.yml"
-UPSTREAM_HASH = "8ec89ac56bc56dc8e5fe9bacf6d5858060f7bee22c4306a7f7fb10bfd9f526f2"
+UPSTREAM_HASH = "08171f17b3d59ec91549f72077c284090acf3ed29097d04e4f0106f29e5a7f18"
 BOT_ID = 41898282  # GitHub's github-actions[bot], not a contract-supplied identity.
 SHA = re.compile(r"[0-9a-f]{40}")
 TASK = re.compile(r"^(\s*(?:[-*+] |[0-9]+[.)] )\[)([ xX])(\].*)$")
@@ -780,7 +780,7 @@ Evidence classes: {', '.join(payload['contract']['evidence_needed'])}.
 All required upstream lint/test/build and release HTTP/CSP steps succeeded; the release
 was published within this attempt's release step. HTTP evidence is dated to that run.
 Browser and External account criteria are unsupported by this automation and are not
-required by this issue's reviewed map and Project Evidence needed. Advisory browser
+required by this issue's reviewed map and Project Evidence needed. Production browser
 smoke does not establish arbitrary UI behavior, Safari/iOS, analytics receipt, or real
 form delivery. No application JavaScript, browser, or contact form was exercised here.
 Source mapping is a human-reviewed interpretation of the merged diff, not a semantic
