@@ -160,7 +160,9 @@ test("counts clean image backups and renamed images but skips ordinary assets", 
   f.write("main/src/nested/pixel", png)
   f.write("main/public/clean.txt", jpeg)
   f.write("main/public/resume.pdf", "%PDF-1.7\n")
-  f.write("main/public/index.html", "<!doctype html><html></html>")
+  f.write("main/public/index.html", "<!doctype html><html><body><svg/></body></html>")
+  f.write("main/public/feed.xml", '<?xml version="1.0"?><feed><svg/></feed>')
+  f.write("main/public/notes.xml", "<!-- <svg/> --><notes/>")
   f.write("main/src/index.js", "const header = 'RIFF....WEBP'")
 
   assert.deepEqual(checkImageGps({ root: f.root }), { count: 3, failures: [] })
@@ -206,6 +208,7 @@ test("rejects GPS inside inline JPEGs in SVG, SVGZ and nested SVG without loggin
   const svg = svgWithImages(`<image xlink:href="data:image/jpeg;base64,${encoded}"/>`)
   f.write("main/public/inline.svg", svg)
   f.write("main/public/inline.svgz", gzipSync(svg))
+  f.write("main/public/long-comment.data", `<!-- ${"Exported by Inkscape ".repeat(64)}-->\n${svg}`)
   f.write("main/public/renamed.data", Buffer.concat([Buffer.from('<?xml version="1.0"?>\n'), svg]))
   const prolog = '<?xml version="1.0" encoding="UTF-8"?>\n<!-- Created with Inkscape -->\n'
   f.write("main/public/photo.svg.bak", prolog + svg)
@@ -223,6 +226,7 @@ test("rejects GPS inside inline JPEGs in SVG, SVGZ and nested SVG without loggin
     "Image GPS check FAIL",
     'GPS metadata found in "main/public/inline.svg"',
     'GPS metadata found in "main/public/inline.svgz"',
+    'GPS metadata found in "main/public/long-comment.data"',
     'GPS metadata found in "main/public/photo.data"',
     'GPS metadata found in "main/public/photo.svg.bak"',
     'GPS metadata found in "main/public/renamed.data"',

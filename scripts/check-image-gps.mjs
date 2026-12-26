@@ -44,28 +44,7 @@ function imageExtension(name) {
   return path.extname(name.toLowerCase().replace(/(?:_original|\.bak|~)$/, ""))
 }
 
-function hasSvgHeader(bytes) {
-  // Exporters often put XML declarations and generator comments before the root.
-  const header = bytes.toString("utf8").replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>/g, "")
-  return /^\s*(?:<!DOCTYPE\s+svg\b|<svg[\s/>])/i.test(header)
-}
-
-function hasImageSignature(root, relative) {
-  // Read just enough for common binary headers and an optional XML declaration.
-  const header = Buffer.alloc(1024)
-  let length
-  try {
-    const fd = fs.openSync(path.join(root, relative), "r")
-    try {
-      length = fs.readSync(fd, header)
-    } finally {
-      fs.closeSync(fd)
-    }
-  } catch {
-    throw new Error(`Cannot read file header in ${JSON.stringify(relative)}`)
-  }
-
-  const bytes = header.subarray(0, length)
+function hasBinaryImageHeader(bytes) {
   if (bytes.subarray(0, pngSignature.length).equals(pngSignature)
     || imageSignatures.some((signature) => bytes.subarray(0, signature.length).equals(signature))) {
     return true
@@ -74,7 +53,43 @@ function hasImageSignature(root, relative) {
   return (prefix.startsWith("RIFF") && prefix.startsWith("WEBP", 8))
     || (prefix.startsWith("BM") && prefix.startsWith("\0\0\0\0", 6))
     || /^ftyp(?:avif|avis|heic|heix|hevc|hevx|mif1|msf1|jp2 |jpx |jpm )/.test(prefix.slice(4))
-    || hasSvgHeader(bytes)
+}
+
+function hasSvgRoot(fd, bytes) {
+  if (!/^\s*(?:<|$)/.test(bytes.toString("utf8"))) return false
+
+  // Read past declarations and comments without rewriting them. Only the first
+  // element counts, since other documents can contain an inline SVG.
+  const parser = new SaxesParser()
+  const decoder = new TextDecoder()
+  let isSvg
+  parser.on("opentagstart", ({ name }) => { isSvg ??= /(?:^|:)svg$/i.test(name) })
+  parser.on("error", () => { isSvg ??= false })
+  const chunk = Buffer.alloc(4096)
+  let total = 0
+  while (bytes.length) {
+    total += bytes.length
+    if (total > maxSvgBytes) throw new Error("XML header exceeds the SVG size limit")
+    parser.write(decoder.decode(bytes, { stream: true }))
+    if (isSvg !== undefined) return isSvg
+    bytes = chunk.subarray(0, fs.readSync(fd, chunk))
+  }
+  return false
+}
+
+function hasImageSignature(root, relative) {
+  const header = Buffer.alloc(1024)
+  try {
+    const fd = fs.openSync(path.join(root, relative), "r")
+    try {
+      const bytes = header.subarray(0, fs.readSync(fd, header))
+      return hasBinaryImageHeader(bytes) || hasSvgRoot(fd, bytes)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    throw new Error(`Cannot read file header in ${JSON.stringify(relative)}`)
+  }
 }
 
 function collectImages(root, directory, images) {
