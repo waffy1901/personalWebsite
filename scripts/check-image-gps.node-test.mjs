@@ -25,6 +25,10 @@ const jpeg = Buffer.from(`
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNoaGgAAAMEAYFL09IQAAAAAElFTkSuQmCC", "base64")
 const webp = Buffer.from("UklGRiQAAABXRUJQVlA4IBgAAABQAQCdASoBAAEAAgA0JaQABHQAAORAAAA=", "base64")
 const privateValue = "synthetic-gps-metadata-fixture"
+const gpsMetadata = `<metadata>
+  <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSMapDatum="${privateValue}"/>
+  </rdf:RDF></x:xmpmeta></metadata>`
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "image gps "))
@@ -81,10 +85,7 @@ test("rejects partial or zero GPS EXIF and XMP, including PNG payloads in icons"
   const directory = Buffer.from("00000100010001010000010020000000000016000000", "hex")
   directory.writeUInt32LE(payload.length, 14)
   f.write(paths[3], Buffer.concat([directory, payload]))
-  const taggedSvg = `<svg xmlns="http://www.w3.org/2000/svg"><metadata>
-    <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-      <rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSMapDatum="${privateValue}"/>
-    </rdf:RDF></x:xmpmeta></metadata></svg>`
+  const taggedSvg = `<svg xmlns="http://www.w3.org/2000/svg">${gpsMetadata}</svg>`
   f.write(paths[4], taggedSvg)
   f.write(paths[5], gzipSync(taggedSvg))
 
@@ -96,6 +97,26 @@ test("rejects partial or zero GPS EXIF and XMP, including PNG payloads in icons"
   }
   assert.ok(!result.stderr.includes(privateValue))
   assert.equal(result.stdout, "")
+})
+
+test("rejects only GPS-tagged XMP inside SVG and SVGZ groups", (t) => {
+  const f = fixture(t)
+  const tagged = `<svg xmlns="http://www.w3.org/2000/svg"><g>${gpsMetadata}</g></svg>`
+  const clean = tagged.replace("exif:GPSMapDatum", "exif:UserComment")
+  f.write("main/public/clean.svg", clean)
+  f.write("main/public/clean.svgz", gzipSync(clean))
+  f.write("main/public/group.svg", tagged)
+  f.write("main/public/group.svgz", gzipSync(tagged))
+
+  const result = f.run()
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, "")
+  assert.equal(result.stderr, [
+    "Image GPS check FAIL",
+    'GPS metadata found in "main/public/group.svg"',
+    'GPS metadata found in "main/public/group.svgz"',
+    "",
+  ].join("\n"))
 })
 
 test("checks the GPS-tagged backup left by a default ExifTool rewrite", (t) => {
@@ -186,6 +207,9 @@ test("rejects GPS inside inline JPEGs in SVG, SVGZ and nested SVG without loggin
   f.write("main/public/inline.svg", svg)
   f.write("main/public/inline.svgz", gzipSync(svg))
   f.write("main/public/renamed.data", Buffer.concat([Buffer.from('<?xml version="1.0"?>\n'), svg]))
+  const prolog = '<?xml version="1.0" encoding="UTF-8"?>\n<!-- Created with Inkscape -->\n'
+  f.write("main/public/photo.svg.bak", prolog + svg)
+  f.write("main/public/photo.data", prolog + "<!-- Exported for web -->\n" + svg)
   f.write("main/src/escaped.svg", svgWithImages(
     `<image href='d&#97;ta:image/jpeg;base64,${encoded.slice(0, 32)}&#10;${encoded.slice(32)}'/>`,
   ))
@@ -199,6 +223,8 @@ test("rejects GPS inside inline JPEGs in SVG, SVGZ and nested SVG without loggin
     "Image GPS check FAIL",
     'GPS metadata found in "main/public/inline.svg"',
     'GPS metadata found in "main/public/inline.svgz"',
+    'GPS metadata found in "main/public/photo.data"',
+    'GPS metadata found in "main/public/photo.svg.bak"',
     'GPS metadata found in "main/public/renamed.data"',
     'GPS metadata found in "main/src/escaped.svg"',
     'GPS metadata found in "main/src/nested.svg"',

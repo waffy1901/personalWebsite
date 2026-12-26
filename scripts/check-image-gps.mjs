@@ -40,8 +40,14 @@ function readDirectory(root, relative) {
 }
 
 function imageExtension(name) {
-  // ExifTool keeps the original image next to a rewritten file by default.
-  return path.extname(name.toLowerCase().replace(/_original$/, ""))
+  // ExifTool and editors can keep a backup next to the rewritten image.
+  return path.extname(name.toLowerCase().replace(/(?:_original|\.bak|~)$/, ""))
+}
+
+function hasSvgHeader(bytes) {
+  // Exporters often put XML declarations and generator comments before the root.
+  const header = bytes.toString("utf8").replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>/g, "")
+  return /^\s*(?:<!DOCTYPE\s+svg\b|<svg[\s/>])/i.test(header)
 }
 
 function hasImageSignature(root, relative) {
@@ -68,7 +74,7 @@ function hasImageSignature(root, relative) {
   return (prefix.startsWith("RIFF") && prefix.startsWith("WEBP", 8))
     || (prefix.startsWith("BM") && prefix.startsWith("\0\0\0\0", 6))
     || /^ftyp(?:avif|avis|heic|heix|hevc|hevx|mif1|msf1|jp2 |jpx |jpm )/.test(prefix.slice(4))
-    || /^\s*(?:<\?xml\b[^>]*>\s*)?(?:<!DOCTYPE\s+svg\b|<svg[\s/>])/i.test(bytes.toString("utf8"))
+    || hasSvgHeader(bytes)
 }
 
 function collectImages(root, directory, images) {
@@ -91,9 +97,9 @@ function collectImages(root, directory, images) {
 }
 
 function readImageMetadata(exiftool, imagePath, input) {
-  // Keep duplicate and embedded tags, including partial GPS records.
+  // -U also traverses SVG groups that -u skips, including nested XMP metadata.
   const run = spawnSync(exiftool, [
-    "-config", "", "-j", "-G1:4", "-a", "-u", "-ee",
+    "-config", "", "-j", "-G1:4", "-a", "-U", "-ee",
     "-FileType", "-MIMEType", "-Warning", "-Error", "-GPS:all", "-*GPS*", imagePath,
   ], { encoding: "utf8", input, timeout: 15_000 })
 
