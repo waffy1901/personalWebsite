@@ -34,7 +34,18 @@ jobs:
         with:
           node-version: 22.22.3
           cache: npm
-          cache-dependency-path: main/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            main/package-lock.json
+
+      - name: Install locked image metadata checker
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Test image GPS metadata checker fixtures
+        run: npm run test:image-gps
+
+      - name: Check portfolio images for GPS metadata
+        run: npm run check:image-gps
 
       - name: Test resume layout path selection
         run: python3 -B main/scripts/test_resume_layout_selection.py

@@ -38,6 +38,12 @@
     "check:bundle-budgets": "node scripts/check-bundle-budgets.mjs",
     "test:bundle-budgets": "node --test scripts/check-bundle-budgets.node-test.mjs",
     "check:image-budgets": "node scripts/check-image-budgets.mjs",
-    "test:image-budgets": "node --test scripts/check-image-budgets.node-test.mjs"
+    "test:image-budgets": "node --test scripts/check-image-budgets.node-test.mjs",
+    "check:image-gps": "node scripts/check-image-gps.mjs",
+    "test:image-gps": "node --test scripts/check-image-gps.node-test.mjs"
+  },
+  "devDependencies": {
+    "exiftool-vendored.pl": "13.69.0",
+    "saxes": "6.0.0"
   }
 }
