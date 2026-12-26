@@ -16,9 +16,13 @@ const RecentCaseStudy = lazy(() => import("../data/recentCaseStudies.js").then(
 ));
 
 const VerifiedDeploymentPipeline = lazy(() => import("../data/verifiedDeploymentPipeline.js").then(
-  ({ verifiedDeploymentPipeline }) => ({
-    default: function VerifiedDeploymentPipelineContent() {
-      return <CaseStudyContent caseStudy={verifiedDeploymentPipeline} />;
+  ({ verifiedDeploymentPipelineNarrative, DeploymentSnapshot }) => ({
+    default: function VerifiedDeploymentPipelineContent({ summary }) {
+      return (
+        <CaseStudyContent caseStudy={{ ...summary, ...verifiedDeploymentPipelineNarrative }}>
+          <DeploymentSnapshot />
+        </CaseStudyContent>
+      );
     },
   })
 ));
@@ -27,7 +31,7 @@ export default function CaseStudy() {
   const { slug } = useParams();
   const caseStudy = getCaseStudyBySlug(slug);
   if (!caseStudy) return <NotFound />;
-  if (slug === verifiedDeploymentPipelineSeo.slug) return <VerifiedDeploymentPipeline />;
+  if (slug === verifiedDeploymentPipelineSeo.slug) return <VerifiedDeploymentPipeline summary={caseStudy} />;
   return caseStudy.narrativeDeferred
     ? <RecentCaseStudy slug={slug} />
     : <CaseStudyContent caseStudy={caseStudy} />;
