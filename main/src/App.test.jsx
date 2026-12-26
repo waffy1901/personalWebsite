@@ -767,6 +767,14 @@ describe("App routes", () => {
   it.each(deferredCaseStudies)("renders the complete $slug story with an ordered diagram", async (caseStudy) => {
     renderRoute(`/case-studies/${caseStudy.slug}/`)
     expect(await screen.findByRole("heading", { name: caseStudy.title, level: 1 })).toBeInTheDocument()
+    const snapshot = screen.queryByRole("region", { name: "Deployment snapshot" })
+    if (caseStudy.slug === "verified-deployment-pipeline") {
+      expect(snapshot).toBeVisible()
+      expect(within(snapshot).getByRole("link", { name: "GitHub releases" })).toBeVisible()
+      expect(within(snapshot).getByRole("link", { name: "Actions runs" })).toBeVisible()
+    } else {
+      expect(snapshot).not.toBeInTheDocument()
+    }
     const sequence = screen.getByRole("list", { name: caseStudy.causalDiagram.sequenceLabel })
     expect(within(sequence).getAllByRole("listitem").map((step) => within(step).getByRole("heading").textContent)).toEqual(caseStudy.causalDiagram.steps.map((step) => step.title))
     if (caseStudy.configurationExample) {

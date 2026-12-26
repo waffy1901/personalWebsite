@@ -45,7 +45,7 @@ function buildDetailNodes(caseStudy) {
   return [...flowNodes, ...metricNodes];
 }
 
-function CaseStudyContent({ caseStudy }) {
+function CaseStudyContent({ caseStudy, children }) {
   const { causalDiagram, flow, logo, metrics } = caseStudy;
   const headerColumns = causalDiagram
     ? logo && "lg:grid-cols-[minmax(0,1fr)_6rem]"
@@ -130,6 +130,8 @@ function CaseStudyContent({ caseStudy }) {
             />
           </section>
         )}
+
+        {children}
 
         <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <div className={causalDiagram ? "min-w-0 space-y-6 wrap-break-word" : "space-y-6"}>
