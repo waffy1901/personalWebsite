@@ -159,6 +159,8 @@ Run these commands from the repository root:
 | `npm run test:deployed-artifacts` | Run mocked deployed artifact checker fixtures |
 | `npm run test:bundle-budgets` | Run synthetic JS/CSS byte-budget checker fixtures |
 | `npm run check:bundle-budgets` | Enforce JS/CSS raw and gzip limits after a production build |
+| `npm run test:image-gps` | Run synthetic image metadata checker fixtures |
+| `npm run check:image-gps` | Fail if portfolio images contain GPS metadata |
 | `npm run build` | Create the production build |
 | `npm run preview` | Preview the production build locally |
 
@@ -173,6 +175,22 @@ npm run test:performance:first-navigation
 ```
 
 These suites use mocked responses, controlled data, and a loopback-only HTTP server. They do not launch a browser or Lighthouse, sweep real links, or validate production headers, artifacts, or providers. Scheduled reports and post-merge production checks retain that separate evidence role.
+
+Portfolio integrity checks images in `main/src` and `main/public` for GPS
+metadata. It recognizes image extensions, common file signatures and ExifTool
+backups such as `photo.jpg_original`. It also checks base64 images embedded
+in SVG and SVGZ files. The check fails on GPS tags or unreadable images and
+reports affected paths without printing metadata values.
+
+Keep SVG files under 64 MiB after decompression and use at most 32 inline
+images per file, including nested images. Use separate image files for larger
+assets or unsupported inline formats such as CSS data URLs.
+
+Run `npm run check:image-gps` **before committing** new images to keep location
+data out of Git history. PR checks run after the push. On macOS or Linux, make
+sure Perl is available and run `npm ci --ignore-scripts` at the repository root
+to install the pinned ExifTool and XML parser. Run `npm run test:image-gps` to exercise
+the checker with synthetic images.
 
 The blocking `Main PR CI / Verify app` lane also runs bundle-budget fixtures and
 checks JavaScript/CSS raw and per-file gzip bytes after its normal production
@@ -341,11 +359,11 @@ The production site is available at [waffy.dev](https://waffy.dev/).
 
 After the required checks pass, the release workflow waits for the corresponding
 Netlify production deployment, then blocks release creation on live route,
-security-header, CSP, and public-artifact validation. A telemetry-safe Playwright
-job runs after release creation as an advisory check; its failure uploads browser
-evidence but does not currently invalidate the release. Keep that lane advisory
-until five consecutive production deployments pass without a retry-only success
-or another flaky result, then consider making it blocking.
+security-header, CSP, and public-artifact validation. The non-blocking
+**Production browser smoke** job runs telemetry-safe Playwright checks after
+release creation and uploads evidence on failure. Consider making the job
+blocking after five consecutive production deployments pass without a
+retry-only success or another flaky result.
 
 Release tags use the following format:
 
