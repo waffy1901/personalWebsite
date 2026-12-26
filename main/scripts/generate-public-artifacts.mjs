@@ -5,6 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createServer } from "vite"
 import { buildSitemap, validateSitemap } from "./sitemap.mjs"
+import { validateDeploymentSnapshot } from "./validate-deployment-snapshot.mjs"
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const appRoot = path.resolve(scriptDir, "..")
@@ -728,6 +729,7 @@ const buildAppReadmeBlock = (model, portfolio, packageJson) => {
 }
 
 const buildOutputs = async () => {
+  validateDeploymentSnapshot(await readJson("main/src/data/deploymentSnapshot.json"))
   const model = await loadCanonicalModules()
   const packageJson = await readJson("main/package.json")
   const rootReadme = await readText("README.md")

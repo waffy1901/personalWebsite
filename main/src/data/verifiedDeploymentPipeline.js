@@ -1,11 +1,10 @@
-import { verifiedDeploymentPipelineSummary } from "./recentCaseStudySummaries.js"
+export { default as DeploymentSnapshot } from "../components/DeploymentSnapshot.jsx"
 
 const repository = "https://github.com/waffy1901/personalWebsite"
 const sourceRevision = "ccb414eeba0831ee17d9bad7aa78573899f58ad7"
 const source = (label, path) => ({ label, href: `${repository}/blob/${sourceRevision}/${path}` })
 
-export const verifiedDeploymentPipeline = {
-  ...verifiedDeploymentPipelineSummary,
+export const verifiedDeploymentPipelineNarrative = {
   sections: [
     {
       heading: "What a green build leaves unanswered",

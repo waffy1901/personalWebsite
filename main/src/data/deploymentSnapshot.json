@@ -1,0 +1,20 @@
+{
+  "snapshotAt": "2026-12-26T03:03:02Z",
+  "releases": [
+    {"tag": "deploy-20261224T215910Z-6a1feb8", "sha": "6a1feb871876b93d5909942d1e90b858d226bcd1", "runId": 51674034719, "buildSeconds": 1, "workflowSeconds": 207},
+    {"tag": "deploy-20261221T231249Z-033f0f8", "sha": "033f0f85fee0d08d1c39a3c7c69cabcc329a529e", "runId": 50922214147, "buildSeconds": 2, "workflowSeconds": 200},
+    {"tag": "deploy-20261221T230747Z-33e4a55", "sha": "33e4a55e4597f2bbcb3fb4734a6877d60c15dbde", "runId": 50921258763, "buildSeconds": 2, "workflowSeconds": 225},
+    {"tag": "deploy-20261221T230243Z-f3583b6", "sha": "f3583b633edc67f8bf8a1a433ac704b541bca322", "runId": 50920473964, "buildSeconds": 2, "workflowSeconds": 177},
+    {"tag": "deploy-20261220T160541Z-d8ce8bc", "sha": "d8ce8bcdd8e858e420b15cde8d1f1065672d14f0", "runId": 50647692561, "buildSeconds": 1, "workflowSeconds": 217},
+    {"tag": "deploy-20261219T213321Z-5b7ca70", "sha": "5b7ca70e2c5e57dd38279f04bc78ad2e07fc2f93", "runId": 50542219967, "buildSeconds": 2, "workflowSeconds": 223}
+  ],
+  "health": [
+    {"runId": 50525574726, "observedAt": "2026-12-19T18:46:45Z", "checks": {"routes": "success", "headers": "success", "artifacts": "success"}},
+    {"runId": 50665334249, "observedAt": "2026-12-20T18:48:16Z", "checks": {"routes": "success", "headers": "success", "artifacts": "success"}},
+    {"runId": 50911605514, "observedAt": "2026-12-21T22:12:49Z", "checks": {"routes": "success", "headers": "success", "artifacts": "success"}},
+    {"runId": 51162482102, "observedAt": "2026-12-22T20:31:26Z", "checks": {"routes": "success", "headers": "success", "artifacts": "success"}},
+    {"runId": 51427182392, "observedAt": "2026-12-23T20:09:49Z", "checks": {"routes": "success", "headers": "success", "artifacts": "success"}},
+    {"runId": 51659392490, "observedAt": "2026-12-24T20:13:17Z", "checks": {"routes": "success", "headers": "success", "artifacts": "success"}},
+    {"runId": 51840734658, "observedAt": "2026-12-25T20:04:52Z", "checks": {"routes": "success", "headers": "success", "artifacts": "success"}}
+  ]
+}
