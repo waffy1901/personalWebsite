@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { createServer } from "vite"
 import { buildSitemap, validateSitemap } from "./sitemap.mjs"
 import { validateDeploymentSnapshot } from "./validate-deployment-snapshot.mjs"
+import { caseStudyReadingMinutes } from "./case-study-reading-time.mjs"
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const appRoot = path.resolve(scriptDir, "..")
@@ -738,6 +739,9 @@ const buildOutputs = async () => {
   const netlifyToml = await readText("netlify.toml")
 
   const portfolio = buildStructuredPortfolio(model)
+  const readingMinutes = Object.fromEntries(
+    model.caseStudies.map((study) => [study.slug, caseStudyReadingMinutes(study)])
+  )
   const jsonLd = buildJsonLd(model, portfolio)
   const jsonLdScriptText = `\n${JSON.stringify(jsonLd)}\n    `
   const jsonLdHash = `sha256-${crypto
@@ -751,6 +755,10 @@ const buildOutputs = async () => {
     "The app powers Waffy Ahmed's professional portfolio, including experience, case studies, projects, resume, contact form, deploy metadata, route-level SEO metadata, and AI-readable discovery files."
 
   return [
+    {
+      relPath: "main/src/data/caseStudyReadingMinutes.json",
+      content: `${JSON.stringify(readingMinutes, null, 2)}\n`,
+    },
     {
       relPath: "main/public/portfolio.json",
       content: `${JSON.stringify(portfolio, null, 2)}\n`,
@@ -802,9 +810,12 @@ const run = async () => {
 
   for (const output of outputs) {
     const absolutePath = path.join(repoRoot, output.relPath)
-    const current = await readFile(absolutePath, "utf8")
+    const current = await readFile(absolutePath, "utf8").catch((error) => {
+      if (error.code !== "ENOENT") throw error
+      return null
+    })
 
-    if (checkOnly && output.validate) output.validate(current)
+    if (checkOnly && current !== null && output.validate) output.validate(current)
 
     if (current === output.content) continue
 

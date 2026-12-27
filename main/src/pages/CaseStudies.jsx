@@ -1,6 +1,7 @@
 import React from "react";
 import { Link } from "react-router";
 import { FaArrowRight } from "react-icons/fa";
+import CaseStudyReadingTime from "../components/CaseStudyReadingTime.jsx";
 import {
   PageContainer,
   PageShell,
@@ -61,6 +62,7 @@ function CaseStudyCard({ caseStudy, primary = false }) {
           )}
         </div>
 
+        <CaseStudyReadingTime slug={slug} />
         <Heading
           id={headingId}
           className={`mt-3 font-black leading-tight ${featured ? "text-2xl sm:text-3xl" : "text-xl sm:text-2xl"}`}

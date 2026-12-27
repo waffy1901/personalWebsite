@@ -1,0 +1,10 @@
+{
+  "booking-security-cicd-recovery": 3,
+  "kubernetes-autoscaling": 4,
+  "production-order-reconciliation": 3,
+  "jfrog-oidc-adoption": 3,
+  "ai-assisted-payment-triage": 3,
+  "legacy-deployment-recovery": 1,
+  "cdc-data-reconciliation": 1,
+  "verified-deployment-pipeline": 4
+}
