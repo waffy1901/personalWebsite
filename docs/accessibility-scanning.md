@@ -34,12 +34,13 @@ Both commands build with the non-secret
 URL. The production browser command continues to run only the existing smoke
 spec and never loads the accessibility state tests.
 
-The suite contains 14 tests per browser profile. It performs 19 Axe scans per
-profile: nine default canonical-route scans, seven dynamic-state scans, and
-three negative-control scans. The GitHub job keeps its existing 15-minute
-timeout, single worker, and one CI retry. The build is shared with the existing
-browser smoke cases, so the required gate still builds and starts the preview
-once.
+Each browser profile runs Axe scans on every canonical route and selected
+dynamic states. A negative control verifies that the gate catches an injected
+violation. Local runs use one worker by default. The
+**Pre-merge browser smoke** job installs Chromium's headless shell and runs
+individual tests in parallel across four workers. The job has a 15-minute
+timeout and allows one retry per failed test. The accessibility and browser
+smoke tests share one build and preview server.
 
 ## Route and state coverage
 
@@ -53,7 +54,7 @@ does not use fixed sleeps or disable motion globally.
 
 | Route source or path | State | Desktop | Mobile |
 | --- | --- | --- | --- |
-| Every `routeMetadata[].canonicalPath` (currently 9 routes) | Default rendered page | Blocking | Blocking |
+| Every `routeMetadata[].canonicalPath` | Default rendered page | Blocking | Blocking |
 | `/projects/` | Every project detail card expanded together | Blocking | Blocking |
 | `/experience/` | Featured role details and every expandable accomplishment list open | Blocking | Blocking |
 | `/contact/` | Native invalid email and short-message constraints | Blocking | Blocking |
