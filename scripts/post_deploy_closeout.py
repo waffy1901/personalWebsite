@@ -29,7 +29,7 @@ _spec.loader.exec_module(_deployment_evidence)
 REPO = "waffy1901/personalWebsite"
 PROJECT_URL = "https://github.com/users/waffy1901/projects/2"
 UPSTREAM = ".github/workflows/release-on-deploy.yml"
-UPSTREAM_HASH = "08171f17b3d59ec91549f72077c284090acf3ed29097d04e4f0106f29e5a7f18"
+UPSTREAM_HASH = "6b7f6cb36fe25969af523e264cb175de80fa419d8ccf3230d02da54435625569"
 BOT_ID = 41898282  # GitHub's github-actions[bot], not a contract-supplied identity.
 SHA = re.compile(r"[0-9a-f]{40}")
 TASK = re.compile(r"^(\s*(?:[-*+] |[0-9]+[.)] )\[)([ xX])(\].*)$")

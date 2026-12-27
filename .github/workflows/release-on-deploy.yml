@@ -43,6 +43,25 @@ jobs:
         working-directory: main
         run: npm test
 
+      - name: Build
+        working-directory: main
+        run: npm run build
+
+  verify_netlify:
+    name: Verify Netlify release logic
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node for deployment release fixtures
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.22.3
+
       - name: Test Netlify deploy-state classifier
         run: python3 scripts/test_netlify_deploy_state.py
 
@@ -51,14 +70,10 @@ jobs:
           python3 scripts/test_netlify_published_deploy.py
           python3 scripts/test_release_on_deploy_workflow.py
 
-      - name: Build
-        working-directory: main
-        run: npm run build
-
   resolve_deploy:
     name: Resolve Netlify production deploy
     runs-on: ubuntu-latest
-    needs: verify
+    needs: [verify, verify_netlify]
     timeout-minutes: 40
     outputs:
       deployed: ${{ steps.resolve.outputs.deployed }}
@@ -294,14 +309,14 @@ jobs:
         working-directory: main
         run: npm ci
 
-      - name: Install Chromium
+      - name: Install Chromium headless shell
         working-directory: main
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps --only-shell chromium
 
       - name: Run telemetry-safe production smoke tests
         env:
           PLAYWRIGHT_PRODUCTION_BASE_URL: https://waffy.dev
-        run: npm run test:e2e:production
+        run: npm run test:e2e:production -- --workers=4 --fully-parallel
 
       - name: Upload browser failure evidence
         if: failure()

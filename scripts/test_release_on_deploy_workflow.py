@@ -25,6 +25,14 @@ LIST_ENDPOINT = SITE_ENDPOINT + '/deploys?production=true&per_page=100'
 DEPLOY_ENDPOINT = f'https://api.netlify.com/api/v1/deploys/{DEPLOY}'
 
 
+def job_lines(job):
+    lines = WORKFLOW.read_text().splitlines()
+    start = lines.index(f'  {job}:') + 1
+    end = next((i for i in range(start, len(lines))
+                if lines[i].strip() and not lines[i].startswith('    ')), len(lines))
+    return lines[start:end]
+
+
 def extract(step, key='run'):
     lines = WORKFLOW.read_text().splitlines()
     start = lines.index(f'      - name: {step}')
@@ -229,7 +237,34 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assert_failed_without_outputs(self.guard(site(name='renamed-site')))
         self.assert_failed_without_outputs(self.guard(overrides={'NETLIFY_DEPLOY_URL': 'https://main--portfolio.netlify.app'}))
 
-    def test_workflow_wires_http_checks_guard_and_fixture_lanes(self):
+    def test_parallel_verification_jobs_both_gate_deploy_resolution(self):
+        app = job_lines('verify')
+        netlify = job_lines('verify_netlify')
+        for job in (app, netlify):
+            self.assertFalse(any(line.startswith('    needs:') for line in job))
+            self.assertFalse(any('continue-on-error:' in line for line in job))
+        for command in ('npm run lint', 'npm test', 'npm run build'):
+            self.assertIn(f'        run: {command}', app)
+        lint = (ROOT / '.github/workflows/workflow-lint.yml').read_text()
+        for fixture in ('netlify_deploy_state', 'netlify_published_deploy', 'release_on_deploy_workflow'):
+            command = f'python3 scripts/test_{fixture}.py'
+            self.assertIn(command, '\n'.join(netlify))
+            self.assertNotIn(command, '\n'.join(app))
+            self.assertIn(command, lint)
+        resolver = job_lines('resolve_deploy')
+        self.assertIn('    needs: [verify, verify_netlify]', resolver)
+        self.assertFalse(any(line.startswith('    if:') for line in resolver))
+        self.assertIn('    needs: resolve_deploy', job_lines('release'))
+        self.assertIn("    if: needs.resolve_deploy.outputs.deployed == 'true'", job_lines('release'))
+
+    def test_production_smoke_runs_four_workers_after_release(self):
+        smoke = job_lines('production-browser-smoke')
+        self.assertIn('    needs: release', smoke)
+        self.assertIn('    continue-on-error: true', smoke)
+        self.assertIn('        run: npx playwright install --with-deps --only-shell chromium', smoke)
+        self.assertIn('        run: npm run test:e2e:production -- --workers=4 --fully-parallel', smoke)
+
+    def test_workflow_wires_http_checks_and_guard(self):
         source = WORKFLOW.read_text()
         steps = [line.strip()[8:] for line in source.splitlines() if line.startswith('      - name: ')]
         self.assertEqual(steps[steps.index('Create GitHub release') - 1],
@@ -240,9 +275,6 @@ class ReleaseWorkflowTest(unittest.TestCase):
         for step in ('Validate deployed routes', 'Validate deployed security headers',
                      'Validate deployed artifacts', 'Validate legacy Netlify domain redirect'):
             self.assertIn(step, steps)
-        for workflow in (source, (ROOT / '.github/workflows/workflow-lint.yml').read_text()):
-            for fixture in ('netlify_deploy_state', 'netlify_published_deploy', 'release_on_deploy_workflow'):
-                self.assertIn(f'python3 scripts/test_{fixture}.py', workflow)
         self.assertIn('deploy_id: ${{ steps.resolve.outputs.deploy_id }}', source)
         for variable, output in (('NETLIFY_DEPLOY_URL', 'deploy_url'), ('NETLIFY_DEPLOY_ID', 'deploy_id')):
             self.assertEqual(source.count(f'{variable}: ${{{{ needs.resolve_deploy.outputs.{output} }}}}'), 2)
