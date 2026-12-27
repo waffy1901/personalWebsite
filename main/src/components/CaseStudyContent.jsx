@@ -20,6 +20,7 @@ import {
 import { trackLinkClick } from "../utils/analytics";
 import { createRouteIntentHandlers } from "../utils/routePrefetch.js";
 import CausalDiagram from "../components/CausalDiagram.jsx";
+import CaseStudyReadingTime from "./CaseStudyReadingTime.jsx";
 
 const logoFrameClassByTheme = {
   "home-depot": "border-[#F96302] bg-[#F96302]",
@@ -78,6 +79,7 @@ function CaseStudyContent({ caseStudy, children }) {
               <p className="mt-3 text-base font-bold text-[#93B4FF]">
                 {caseStudy.organization} / {caseStudy.timeframe}
               </p>
+              <CaseStudyReadingTime slug={caseStudy.slug} />
               <p className="mt-5 max-w-3xl text-lg leading-relaxed text-slate-300">
                 {caseStudy.summary}
               </p>

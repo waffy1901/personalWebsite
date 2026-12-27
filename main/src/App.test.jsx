@@ -14,7 +14,9 @@ import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SubmissionError } from "@formspree/core"
+import { caseStudyReadingMinutes } from "../scripts/case-study-reading-time.mjs"
 import App, { DelayedRoutePendingIndicator } from "./App.jsx"
+import CaseStudyReadingTime from "./components/CaseStudyReadingTime.jsx"
 import { caseStudies } from "./data/caseStudies.js"
 import { recentCaseStudies } from "./data/recentCaseStudies.js"
 import { currentRoleCaseStudyLinks, legacyDeploymentRecoverySeo } from "./data/caseStudySeo.js"
@@ -740,6 +742,23 @@ describe("App routes", () => {
     const deploymentPipeline = within(screen.getByRole("article", { name: /verified deployment pipeline/i }))
     expect(deploymentPipeline.getByText("Personal project / 2026")).toBeVisible()
     expect(deploymentPipeline.queryByRole("list", { name: "Outcomes" })).not.toBeInTheDocument()
+  })
+
+  it("omits the reading estimate when no estimate is available", () => {
+    const { container } = render(<CaseStudyReadingTime slug="missing" />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it.each(caseStudies)("shows the same reading estimate for $slug on the card and detail page", async (study) => {
+    const minutes = caseStudyReadingMinutes(study)
+    const label = `About ${minutes} ${minutes === 1 ? "minute" : "minutes"} to read`
+    renderRoute("/case-studies/")
+    const card = await screen.findByRole("article", { name: study.title })
+    expect(within(card).getByText(label)).toBeVisible()
+
+    fireEvent.click(within(card).getByRole("link", { name: `Read case study on ${study.title}` }))
+    const heading = await screen.findByRole("heading", { name: study.title, level: 1 })
+    expect(within(heading.closest("header")).getByText(label)).toBeVisible()
   })
 
   it("reports booking production CVE removal separately from the final build-gate result", async () => {

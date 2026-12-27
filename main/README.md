@@ -71,6 +71,12 @@ npm run build                            # Build the production app into dist/
 npm run preview                          # Serve the production build locally
 ```
 
+## Case study reading time
+
+The library and detail pages use `src/data/caseStudyReadingMinutes.json`, generated from the full case studies by `npm run generate:public` during each build. Run that command after editing a narrative for local preview. Use `npm run generate:public -- --check` to check freshness.
+
+The estimate assumes 200 words per minute and rounds up to the next whole minute. Each whitespace-separated token counts as one word. The count includes the summary, engineering path details, section paragraphs, causal diagram caption, step details and feedback, and configuration description. It excludes headings, diagram labels, code, source references, metrics, navigation and the deployment snapshot. A short passage gets a one-minute estimate. An empty narrative has no label.
+
 ## Environment Variables
 
 ```text
