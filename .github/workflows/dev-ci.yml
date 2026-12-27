@@ -88,7 +88,7 @@ jobs:
         run: npx playwright install --with-deps --only-shell chromium
 
       - name: Run local pre-merge browser and accessibility tests
-        run: npm run test:e2e:premerge -- --workers=2 --fully-parallel
+        run: npm run test:e2e:premerge -- --workers=4 --fully-parallel
 
       - name: Upload browser failure evidence
         if: failure()

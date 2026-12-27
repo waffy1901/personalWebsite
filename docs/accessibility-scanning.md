@@ -38,7 +38,7 @@ Each browser profile runs Axe scans on every canonical route and selected
 dynamic states. A negative control verifies that the gate catches an injected
 violation. Local runs use one worker by default. The
 **Pre-merge browser smoke** job installs Chromium's headless shell and runs
-individual tests in parallel across two workers. The job has a 15-minute
+individual tests in parallel across four workers. The job has a 15-minute
 timeout and allows one retry per failed test. The accessibility and browser
 smoke tests share one build and preview server.
 
