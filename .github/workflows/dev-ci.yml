@@ -85,10 +85,10 @@ jobs:
 
       - name: Install Chromium
         working-directory: main
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps --only-shell chromium
 
       - name: Run local pre-merge browser and accessibility tests
-        run: npm run test:e2e:premerge
+        run: npm run test:e2e:premerge -- --workers=2 --fully-parallel
 
       - name: Upload browser failure evidence
         if: failure()
