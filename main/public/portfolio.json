@@ -308,6 +308,7 @@
       ],
       "sections": [
         {
+          "id": "problem-and-ownership",
           "heading": "Problem and ownership",
           "paragraphs": [
             "Security remediation was entangled with unhealthy delivery paths across approximately 15 booking services. Framework, container, and pipeline changes had to produce usable release builds; fixing a dependency finding alone would not restore a blocked release path.",
@@ -315,6 +316,7 @@
           ]
         },
         {
+          "id": "decision-and-tradeoff",
           "heading": "Decision and tradeoff",
           "paragraphs": [
             "The alternative was to seek security exceptions. I chose to fix the underlying framework, container, and delivery problems so the release path could pass its gates through remediation. That choice does not mean an exception was requested or granted. Framework and container changes can remove vulnerable build inputs while also introducing compatibility failures, so validation had to cover both security and delivery.",
@@ -322,6 +324,7 @@
           ]
         },
         {
+          "id": "verification-and-recovery",
           "heading": "Verification and recovery",
           "paragraphs": [
             "Changes went through staged validation, and PR scanning was added across seven applications. Release-build vulnerability checks, code/SAST findings, and build-gate status provided distinct evidence. The failure mode to guard against was a cleaner scan paired with an application or pipeline that could no longer release.",
@@ -329,6 +332,7 @@
           ]
         },
         {
+          "id": "outcome-and-lesson",
           "heading": "Outcome and lesson",
           "paragraphs": [
             "The owner reports 66 unique critical/high CVE IDs removed from production workloads and 16 code/SAST findings addressed, including four critical findings. The owner separately reports a final 100% build-gate pass across approximately 15 services, up from 33%. Exact observation dates and a build-attempt denominator for the gate figures are unavailable.",
@@ -434,6 +438,7 @@
       ],
       "sections": [
         {
+          "id": "problem",
           "heading": "Problem",
           "paragraphs": [
             "The service supported transaction-critical traffic with a fixed 20-pod deployment. HPA had not actually been enabled: its minimum and maximum replica counts were equal, so it could not change capacity in response to demand.",
@@ -441,6 +446,7 @@
           ]
         },
         {
+          "id": "ownership-and-validation",
           "heading": "Ownership and validation",
           "paragraphs": [
             "A reliability engineering director asked for HPA to be enabled urgently. I tested over a weekend and concluded from those tests that enabling HPA could have avoided an outage. That is a test-informed counterfactual, not proof that a production outage was prevented.",
@@ -448,6 +454,7 @@
           ]
         },
         {
+          "id": "decision-and-tradeoff",
           "heading": "Decision and tradeoff",
           "paragraphs": [
             "Keeping equal replica bounds makes capacity predictable, but leaves demand spikes dependent on manual capacity changes. Allowing HPA to vary replicas gives the service room to respond to resource pressure, at the cost of a larger and changing resource footprint. The production range moved to 50-100 pods rather than the previous fixed 20.",
@@ -455,6 +462,7 @@
           ]
         },
         {
+          "id": "outcome",
           "heading": "Outcome",
           "paragraphs": [
             "After rollout, mean latency moved from 121 ms to 72 ms (reported as 40% lower), weekly requests increased from 24.9M to 34.8M, and average CPU usage decreased 26%. The existing result also reports 89% fewer errors, but whether that measure is an error count or a normalized rate remains unconfirmed.",
@@ -462,6 +470,7 @@
           ]
         },
         {
+          "id": "evidence-and-limits",
           "heading": "Evidence and limits",
           "paragraphs": [
             "The measurements came from Grafana. I recall averages over approximately 30-day baseline and comparison periods; exact dates and the error measure's denominator are not confirmed. The weekly request figures describe throughput and should not be treated as those periods' total request counts.",
@@ -469,6 +478,7 @@
           ]
         },
         {
+          "id": "lesson",
           "heading": "Lesson",
           "paragraphs": [
             "The first check is whether autoscaling has room to act: a configured HPA with equal bounds still leaves the service at fixed capacity. The next check is service behavior across multiple signals and changing traffic, with measurement limits stated alongside the results."
@@ -583,6 +593,7 @@
       ],
       "sections": [
         {
+          "id": "problem-and-ownership",
           "heading": "Problem and ownership",
           "paragraphs": [
             "Internal order reconciliation depended on developer-run scripts, database tunnels, and human GCP credentials. A recurring business workflow needed an operational execution path rather than a person's laptop. This system is separate from the public CDC case-count reconciliation application.",
@@ -590,6 +601,7 @@
           ]
         },
         {
+          "id": "decisions-and-constraints",
           "heading": "Decisions and constraints",
           "paragraphs": [
             "Moving execution to GKE changed both scheduling and the identity boundary. Workload Identity, least-privilege IAM, and Google Secret Manager/External Secrets replaced dependence on human credentials for this workflow.",
@@ -598,6 +610,7 @@
           ]
         },
         {
+          "id": "validation-failure-and-recovery",
           "heading": "Validation, failure, and recovery",
           "paragraphs": [
             "Production validation progressed through dry-run, single-order, and full-write execution. These stages separated basic access and comparison checks from the consequences of broader writes.",
@@ -605,6 +618,7 @@
           ]
         },
         {
+          "id": "outcome-and-limits",
           "heading": "Outcome and limits",
           "paragraphs": [
             "The owner reports seven scheduled executions per week and estimates approximately 120 engineer-hours of recurring toil saved annually. The underlying per-run timing and annualization calculation have not been validated for this public account, so the estimate is not a measured productivity result.",
@@ -708,6 +722,7 @@
       ],
       "sections": [
         {
+          "id": "problem-and-ownership",
           "heading": "Problem and ownership",
           "paragraphs": [
             "Shared Maven and Docker credentials crossed repository and job boundaries. The owner reported plaintext token output in CI logs across approximately 20 repositories, linked to more than 1,100 scanning findings. The finding count describes scanner results, not 1,100 distinct leaked secrets.",
@@ -715,6 +730,7 @@
           ]
         },
         {
+          "id": "decision-and-trust-boundary",
           "heading": "Decision and trust boundary",
           "paragraphs": [
             "The alternative I considered was a service account and password with custom masking. I chose OIDC and short-lived job-scoped tokens: masking addresses output handling, while job identity and temporary authentication also change how credentials are distributed and how long they remain usable. This made the identity-to-access boundary part of pipeline reliability.",
@@ -722,6 +738,7 @@
           ]
         },
         {
+          "id": "verification-and-recovery-limits",
           "heading": "Verification and recovery limits",
           "paragraphs": [
             "The work included CI adaptations and staged verification of Maven/Docker authentication. Authentication and artifact-operation checks serve different purposes: accepting an identity is not, by itself, evidence that the job can complete its required artifact operation. Short-lived tokens also do not make printing tokens safe.",
@@ -729,6 +746,7 @@
           ]
         },
         {
+          "id": "outcome-and-lesson",
           "heading": "Outcome and lesson",
           "paragraphs": [
             "The owner reports adoption across two teams and approximately 20 repositories, replacing shared credentials with short-lived, job-scoped tokens and resolving more than 1,100 findings tied to plaintext token output in CI logs. The scan tool, observation window, and deduplication method are unspecified; the finding count is not a distinct-secret count or a numerical measure of risk reduction.",
@@ -829,6 +847,7 @@
       ],
       "sections": [
         {
+          "id": "problem-and-ownership",
           "heading": "Problem and ownership",
           "paragraphs": [
             "Payment triage spanned seven applications and required investigation across code, configuration, BigQuery, and store telemetry. An explanation needed traceable evidence and enough coverage to avoid turning a plausible narrative into an unsupported finding.",
@@ -836,6 +855,7 @@
           ]
         },
         {
+          "id": "decision-and-tradeoff",
           "heading": "Decision and tradeoff",
           "paragraphs": [
             "Within that extension, the central design choice was to ground AI-assisted findings in code/config tracing, queried telemetry, historical baselines, and evidence citations. Coverage checks and false-finding suppression constrained what the tool should present. Making findings inspectable also made evidence collection and missing coverage part of the product's work.",
@@ -843,6 +863,7 @@
           ]
         },
         {
+          "id": "validation-and-failure-modes",
           "heading": "Validation and failure modes",
           "paragraphs": [
             "Stakeholder validation, coverage checks, and suppression of false findings were part of the work. Relevant failure modes include missing evidence, incomplete application coverage, a misleading baseline comparison, and a confident explanation that outruns its cited support. Those limits are why evidence quality belongs in the investigation flow rather than being an afterthought.",
@@ -850,6 +871,7 @@
           ]
         },
         {
+          "id": "outcome-and-lesson",
           "heading": "Outcome and lesson",
           "paragraphs": [
             "The supported outcome is delivery through stakeholder validation, knowledge transfer, and handoff, followed by active use and ownership by the receiving team. That establishes operational adoption; it does not demonstrate that every suggestion is correct or that triage time fell by a measured amount.",
@@ -978,12 +1000,14 @@
       ],
       "sections": [
         {
+          "id": "green-build-limits",
           "heading": "What a green build leaves unanswered",
           "paragraphs": [
             "A successful Vite build tells me the portfolio compiles. To record a release, I also need to know which commit Netlify is serving and whether its routes, security headers, and public discovery files match that revision's contract. I built the pipeline around evidence I can inspect for a specific deployment."
           ]
         },
         {
+          "id": "check-locations",
           "heading": "Where each check runs",
           "paragraphs": [
             "I use Netlify to build and serve the static site, including route-specific metadata shells. That removes the need to operate an application runtime and makes the provider's routing and publication semantics part of the design. GitHub Actions orchestrates verification and records the release after publication.",
@@ -1029,6 +1053,7 @@
           ]
         },
         {
+          "id": "skipped-and-failed-deploys",
           "heading": "When Netlify skips or fails a deploy",
           "paragraphs": [
             "The resolver selects a production attempt for the exact commit and follows its deploy ID. A skip signal for that attempt, including Netlify's exact no-content cancellation, ends the workflow successfully with no deployment release. A genuine terminal failure fails the resolver and blocks release creation. Offline fixtures exercise both branches of the workflow."
@@ -1045,6 +1070,7 @@
           ]
         },
         {
+          "id": "production-mismatch",
           "heading": "When a ready build differs from production",
           "paragraphs": [
             "The workflow requires Netlify's site-level published pointer to identify the same ready production deploy ID and full commit SHA. A valid but different pointer waits within a bounded polling window. Missing or malformed identity fails the job. One fixture holds the commit constant and changes the published deploy ID, causing the resolver to time out.",
@@ -1078,6 +1104,7 @@
           ]
         },
         {
+          "id": "release-evidence",
           "heading": "The release record and the evidence behind it",
           "paragraphs": [
             "A timestamped deploy tag links a commit, a workflow run, and the immutable Netlify deployment URL. The repository keeps these GitHub records as historical entries by convention. The example release is editable, and another successful automatic attempt can write a new timestamped record. A separate workflow publishes curated SemVer milestones for the currently published commit after verifying its deployment record. It reuses an existing published milestone when the requested tag and commit already match.",
@@ -1111,6 +1138,7 @@
           ]
         },
         {
+          "id": "check-coverage",
           "heading": "What the checks cover",
           "paragraphs": [
             "Production health samples routes, headers, and public files daily. Uptime between runs, real-user latency, and provider security remain outside that evidence. The weekly route performance report runs Lighthouse against a local production build under controlled browser settings. Audit and CodeQL findings describe dependencies and source, while the HTTP checks observe selected responses from the public site.",

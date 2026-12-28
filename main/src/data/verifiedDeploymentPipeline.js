@@ -7,12 +7,14 @@ const source = (label, path) => ({ label, href: `${repository}/blob/${sourceRevi
 export const verifiedDeploymentPipelineNarrative = {
   sections: [
     {
+      id: "green-build-limits",
       heading: "What a green build leaves unanswered",
       paragraphs: [
         "A successful Vite build tells me the portfolio compiles. To record a release, I also need to know which commit Netlify is serving and whether its routes, security headers, and public discovery files match that revision's contract. I built the pipeline around evidence I can inspect for a specific deployment.",
       ],
     },
     {
+      id: "check-locations",
       heading: "Where each check runs",
       paragraphs: [
         "I use Netlify to build and serve the static site, including route-specific metadata shells. That removes the need to operate an application runtime and makes the provider's routing and publication semantics part of the design. GitHub Actions orchestrates verification and records the release after publication.",
@@ -31,6 +33,7 @@ export const verifiedDeploymentPipelineNarrative = {
       ],
     },
     {
+      id: "skipped-and-failed-deploys",
       heading: "When Netlify skips or fails a deploy",
       paragraphs: [
         "The resolver selects a production attempt for the exact commit and follows its deploy ID. A skip signal for that attempt, including Netlify's exact no-content cancellation, ends the workflow successfully with no deployment release. A genuine terminal failure fails the resolver and blocks release creation. Offline fixtures exercise both branches of the workflow.",
@@ -41,6 +44,7 @@ export const verifiedDeploymentPipelineNarrative = {
       ],
     },
     {
+      id: "production-mismatch",
       heading: "When a ready build differs from production",
       paragraphs: [
         "The workflow requires Netlify's site-level published pointer to identify the same ready production deploy ID and full commit SHA. A valid but different pointer waits within a bounded polling window. Missing or malformed identity fails the job. One fixture holds the commit constant and changes the published deploy ID, causing the resolver to time out.",
@@ -56,6 +60,7 @@ export const verifiedDeploymentPipelineNarrative = {
       ],
     },
     {
+      id: "release-evidence",
       heading: "The release record and the evidence behind it",
       paragraphs: [
         "A timestamped deploy tag links a commit, a workflow run, and the immutable Netlify deployment URL. The repository keeps these GitHub records as historical entries by convention. The example release is editable, and another successful automatic attempt can write a new timestamped record. A separate workflow publishes curated SemVer milestones for the currently published commit after verifying its deployment record. It reuses an existing published milestone when the requested tag and commit already match.",
@@ -71,6 +76,7 @@ export const verifiedDeploymentPipelineNarrative = {
       ],
     },
     {
+      id: "check-coverage",
       heading: "What the checks cover",
       paragraphs: [
         "Production health samples routes, headers, and public files daily. Uptime between runs, real-user latency, and provider security remain outside that evidence. The weekly route performance report runs Lighthouse against a local production build under controlled browser settings. Audit and CodeQL findings describe dependencies and source, while the HTTP checks observe selected responses from the public site.",
@@ -83,7 +89,7 @@ export const verifiedDeploymentPipelineNarrative = {
     },
   ],
   causalDiagram: {
-    afterSection: "What a green build leaves unanswered",
+    afterSection: "green-build-limits",
     title: "Deployment and verification flow",
     sequenceLabel: "Deployment verification sequence",
     description: "The release record follows publication and verification of the serving deployment.",

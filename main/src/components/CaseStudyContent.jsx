@@ -1,5 +1,5 @@
 import React from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import {
   FaArrowLeft,
   FaArrowRight,
@@ -48,17 +48,18 @@ function buildDetailNodes(caseStudy) {
 
 function CaseStudyContent({ caseStudy, children }) {
   const { causalDiagram, flow, logo, metrics } = caseStudy;
+  const { search } = useLocation();
   const headerColumns = causalDiagram
     ? logo && "lg:grid-cols-[minmax(0,1fr)_6rem]"
     : "lg:grid-cols-[minmax(0,0.95fr)_minmax(22rem,1.05fr)]";
 
   return (
     <PageShell>
-      <PageContainer>
+      <PageContainer className="wrap-anywhere">
         <Link
           to="/case-studies/"
           {...createRouteIntentHandlers("/case-studies/")}
-          className="mb-5 inline-flex items-center rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-black text-[#0B1220] transition hover:border-[#2563EB]/50 hover:bg-[#E8EDF2] focus:outline-hidden focus:ring-2 focus:ring-[#2563EB] focus:ring-offset-2"
+          className="case-study-back mb-5"
         >
           <FaArrowLeft className="mr-2" aria-hidden="true" />
           Case Studies
@@ -73,7 +74,7 @@ function CaseStudyContent({ caseStudy, children }) {
               >
                 {caseStudy.category}
               </StatusBadge>
-              <h1 className={`mt-5 max-w-4xl text-4xl font-black leading-tight text-white sm:text-5xl ${causalDiagram ? "wrap-break-word" : ""}`}>
+              <h1 className="mt-5 max-w-4xl text-4xl font-black leading-tight text-white sm:text-5xl">
                 {caseStudy.title}
               </h1>
               <p className="mt-3 text-base font-bold text-[#93B4FF]">
@@ -117,6 +118,17 @@ function CaseStudyContent({ caseStudy, children }) {
           </div>
         </PresentationPanel>
 
+        <nav aria-label="On this page" className="mc-panel case-study-contents">
+          <h2>On this page</h2>
+          <ul role="list">
+            {caseStudy.sections.map(({ id, heading }) => (
+              <li key={id}>
+                <Link to={{ search, hash: `#${id}` }}>{heading}</Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
+
         {metrics.length > 0 && (
           <section aria-labelledby="case-study-metrics" className="mt-5">
             <h2 id="case-study-metrics" className="sr-only">
@@ -136,7 +148,7 @@ function CaseStudyContent({ caseStudy, children }) {
         {children}
 
         <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className={causalDiagram ? "min-w-0 space-y-6 wrap-break-word" : "space-y-6"}>
+          <div className="min-w-0 space-y-6">
             {flow && (
               <section aria-labelledby="case-study-flow" className="mc-panel p-5">
                 <h2 id="case-study-flow" className="text-2xl font-black text-[#0B1220]">
@@ -161,33 +173,37 @@ function CaseStudyContent({ caseStudy, children }) {
             )}
 
             {caseStudy.sections.map((section) => (
-              <React.Fragment key={section.heading}>
-                <section className="mc-panel p-5">
-                  <h2 className="text-2xl font-black text-[#0B1220]">{section.heading}</h2>
+              <React.Fragment key={section.id}>
+                <section className="mc-panel px-[12px] py-5 sm:p-5">
+                  <div className="case-study-heading">
+                    <h2 id={section.id} tabIndex={-1} data-case-study-section>{section.heading}</h2>
+                    <Link
+                      to={{ search, hash: `#${section.id}` }}
+                      aria-label={`Permalink to ${section.heading}`}
+                      title={`Permalink to ${section.heading}`}
+                    >
+                      #
+                    </Link>
+                  </div>
                   <div className="mt-4 space-y-3 text-base leading-relaxed text-slate-700">
                     {section.paragraphs.map((paragraph) => (
                       <p key={paragraph}>{paragraph}</p>
                     ))}
                   </div>
                   {section.sources && (
-                    <ul role="list" aria-label={`Sources for ${section.heading}`} className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
+                    <ul role="list" aria-label={`Sources for ${section.heading}`} className="case-study-sources">
                       {section.sources.map(({ label, href }) => (
-                        <li key={href} className="min-w-0 text-sm">
-                          <a
-                            href={href}
-                            className="font-bold text-[#1D4ED8] underline underline-offset-2 hover:text-[#1E3A8A] focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
-                          >
-                            {label}
-                          </a>
+                        <li key={href}>
+                          <a href={href}>{label}</a>
                         </li>
                       ))}
                     </ul>
                   )}
                 </section>
-                {causalDiagram?.afterSection === section.heading && (
+                {causalDiagram?.afterSection === section.id && (
                   <CausalDiagram diagram={causalDiagram} />
                 )}
-                {caseStudy.configurationExample?.afterSection === section.heading && (
+                {caseStudy.configurationExample?.afterSection === section.id && (
                   <section aria-labelledby="case-study-config-example" className="mc-panel min-w-0 px-[12px] py-5 sm:p-5">
                     <h2 id="case-study-config-example" className="text-2xl font-black text-[#0B1220]">
                       {caseStudy.configurationExample.title}
@@ -250,7 +266,7 @@ function CaseStudyContent({ caseStudy, children }) {
                         link_type: "external",
                       })
                     }
-                    className="inline-flex items-center justify-center rounded-md border border-[#F96302]/35 bg-[#F96302]/10 px-4 py-2 text-sm font-black text-[#b94600] transition hover:bg-[#F96302]/15 focus:outline-hidden focus:ring-2 focus:ring-[#F96302] focus:ring-offset-2"
+                    className="case-study-external"
                   >
                     {link.label}
                     <FaExternalLinkAlt className="ml-2" aria-hidden="true" />
