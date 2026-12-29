@@ -36,11 +36,13 @@ spec and never loads the accessibility state tests.
 
 Each browser profile runs Axe scans on every canonical route and selected
 dynamic states. A negative control verifies that the gate catches an injected
-violation. Local runs use one worker by default. The
-**Pre-merge browser smoke** job installs Chromium's headless shell and runs
-individual tests in parallel across four workers. The job has a 15-minute
-timeout and allows one retry per failed test. The accessibility and browser
-smoke tests share one build and preview server.
+violation. Local runs use one worker by default. In CI, the required
+**Pre-merge browser smoke** check waits for two runners. One runs the
+viewport and text enlargement cases tagged `@layout`. The other runs all
+remaining tests, including Axe scans. Each runner builds and serves its own
+preview, installs Chromium's headless shell, and runs four parallel workers
+with a 15-minute job timeout and one retry per failed test. Both suites must
+pass.
 
 ## Route and state coverage
 

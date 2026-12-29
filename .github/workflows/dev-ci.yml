@@ -61,10 +61,18 @@ jobs:
       - name: Check JavaScript and CSS byte budgets
         run: npm run check:bundle-budgets
 
-  premerge-browser-smoke:
-    name: Pre-merge browser smoke
+  browser-tests:
+    name: Browser tests (${{ matrix.suite }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: layout
+            filter: --grep
+          - suite: remaining
+            filter: --grep-invert
 
     steps:
       - name: Check out repository
@@ -88,15 +96,24 @@ jobs:
         run: npx playwright install --with-deps --only-shell chromium
 
       - name: Run local pre-merge browser and accessibility tests
-        run: npm run test:e2e:premerge -- --workers=4 --fully-parallel
+        run: npm run test:e2e:premerge -- --workers=4 --fully-parallel ${{ matrix.filter }} @layout
 
       - name: Upload browser failure evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: premerge-browser-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          name: premerge-browser-smoke-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             main/playwright-report/
             main/test-results/
           if-no-files-found: warn
           retention-days: 7
+
+  premerge-browser-smoke:
+    name: Pre-merge browser smoke
+    needs: browser-tests
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both browser suites to pass
+        run: test "${{ needs.browser-tests.result }}" = success

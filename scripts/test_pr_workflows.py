@@ -2,9 +2,11 @@
 import re
 import unittest
 from pathlib import Path
+from textwrap import dedent
 
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+CI = (WORKFLOWS / "dev-ci.yml").read_text(encoding="utf-8")
 SOURCE = (WORKFLOWS / "portfolio-integrity.yml").read_text(encoding="utf-8")
 CLOSEOUT = (WORKFLOWS / "pr-closeout.yml").read_text(encoding="utf-8")
 
@@ -15,6 +17,28 @@ def workflow_section(workflow, key):
 
 
 class PullRequestWorkflowTests(unittest.TestCase):
+    def test_required_browser_check_needs_both_complementary_suites(self):
+        jobs = "\n" + dedent(workflow_section(CI, "jobs"))
+        browser = workflow_section(jobs, "browser-tests")
+        gate = workflow_section(jobs, "premerge-browser-smoke")
+        self.assertIn("    fail-fast: false", browser.splitlines())
+        self.assertCountEqual(re.findall(r"^ +filter: (.+)$", browser, re.MULTILINE),
+                              ["--grep", "--grep-invert"])
+        smoke, = [step for step in browser.split("\n    - ") if "test:e2e:premerge" in step]
+        self.assertIn("      run: npm run test:e2e:premerge -- --workers=4 --fully-parallel "
+                      "${{ matrix.filter }} @layout", smoke.splitlines())
+        self.assertNotRegex(smoke, r"(?m)^ *if:")
+        self.assertNotRegex(browser, r"(?m)^  if:")
+        self.assertNotIn("continue-on-error:", browser + gate)
+
+        required = "  name: Pre-merge browser smoke"
+        self.assertEqual(jobs.splitlines().count(required), 1)
+        self.assertIn(required, gate.splitlines())
+        self.assertIn("  needs: browser-tests", gate.splitlines())
+        self.assertEqual(re.findall(r"^ +if: (.+)$", gate, re.MULTILINE), ["always()"])
+        self.assertIn('      run: test "${{ needs.browser-tests.result }}" = success',
+                      gate.splitlines())
+
     def test_source_runs_on_all_code_events_and_manual_dispatch(self):
         self.assertEqual(workflow_section(SOURCE, '"on"'),
                          "  pull_request:\n"

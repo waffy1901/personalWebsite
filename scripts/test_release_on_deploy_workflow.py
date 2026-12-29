@@ -9,6 +9,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -416,5 +417,30 @@ new Function('github', 'context', `return (async () => {${source}})();`)(github,
         self.assert_failed_without_outputs(self.guard(published_other))
 
 
+def run_group(names):
+    # Each child uses the standard unittest CLI with its own process state.
+    return subprocess.run([sys.executable, __file__, *names], check=False).returncode
+
+
+def run_parallel():
+    # Balance the full polling timeouts against the many shorter fixtures.
+    timeouts = ['ReleaseWorkflowTest.test_ready_target_alone_times_out_for_different_id_even_same_sha']
+    identity = [
+        'ReleaseWorkflowTest.test_identical_ten_public_artifacts_do_not_establish_frontend_identity',
+        'ReleaseWorkflowTest.test_missing_malformed_and_wrong_site_pointer_fail_both_gates',
+    ]
+    discovered = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    remaining = [test.id().removeprefix(f'{__name__}.') for suite in discovered for test in suite]
+    for name in timeouts + identity:
+        remaining.remove(name)
+
+    groups = [timeouts, identity, remaining]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        statuses = list(pool.map(run_group, filter(bool, groups)))
+    return int(any(statuses))
+
+
 if __name__ == '__main__':
+    if len(sys.argv) == 1:
+        raise SystemExit(run_parallel())
     unittest.main()
