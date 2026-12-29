@@ -8,6 +8,7 @@ from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier, Event, get_ident
 from unittest.mock import call, patch
 
 
@@ -242,6 +243,63 @@ class DeployedRoutesTest(unittest.TestCase):
             )
 
         self.assertEqual(failures, [])
+
+    def run_deployed_check(self, fetch):
+        origin = "https://preview.example"
+        paths = ["/about", "/contact", "/projects"]
+        routes = {path: replace(EXPECTED, path=path) for path in ["/", *paths]}
+        redirects = [
+            CHECKER.RedirectRule("/Projects", "/projects/", 301),
+            CHECKER.RedirectRule("/file", "/file.pdf", 301),
+        ]
+        stderr = StringIO()
+        with (
+            patch.object(sys, "argv", [str(CHECKER_PATH), "--site-url", origin]),
+            patch.object(CHECKER, "load_route_metadata", return_value=routes),
+            patch.object(CHECKER, "load_redirect_rules", return_value=(paths, redirects)),
+            patch.object(CHECKER, "fetch", new=fetch),
+            redirect_stderr(stderr),
+        ):
+            return CHECKER.main(), stderr.getvalue()
+
+    def test_four_workers_report_all_failures_in_route_order(self):
+        workers = set()
+        first_batch = Barrier(4, timeout=5)
+        legacy_started = Event()
+
+        def fetch(url, *args, **kwargs):
+            workers.add(get_ident())
+            path = url.removeprefix("https://preview.example")
+            if path == "/Projects":
+                legacy_started.set()
+            elif path != CHECKER.UNKNOWN_ROUTE:
+                first_batch.wait()
+                # Force the home failure to arrive after a canonical failure.
+                if path == "/":
+                    self.assertTrue(legacy_started.wait(timeout=5))
+            raise RuntimeError(f"Failed {path}")
+
+        status, stderr = self.run_deployed_check(fetch)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(workers), 4)
+        self.assertEqual(stderr.splitlines(), [
+            "Deployed route validation failed:",
+            "- Failed /",
+            "- Failed /about",
+            "- Failed /contact",
+            "- Failed /projects",
+            "- Failed /Projects",
+            f"- Failed {CHECKER.UNKNOWN_ROUTE}",
+        ])
+
+    def test_unexpected_worker_exception_propagates(self):
+        def fetch(url, *args, **kwargs):
+            if url.endswith("/Projects"):
+                raise ValueError("unexpected worker error")
+            raise RuntimeError("ordinary fetch failure")
+
+        with self.assertRaisesRegex(ValueError, "unexpected worker error"):
+            self.run_deployed_check(fetch)
 
     def test_source_metadata_inventory_matches_canonical_rewrites(self):
         canonical_routes, local_redirects = CHECKER.load_redirect_rules(REPO_ROOT)

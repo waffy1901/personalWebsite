@@ -4,7 +4,9 @@ import json
 import shlex
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -494,6 +496,12 @@ def check_unknown_route(origin, args, failures):
         )
 
 
+def collect_failures(check):
+    failures = []
+    check(failures)
+    return failures
+
+
 def report_failures(mode, failures):
     print(f"{mode} route validation failed:", file=sys.stderr)
     for failure in failures:
@@ -551,25 +559,27 @@ def main():
         print(f"Built route metadata is valid for {len(route_metadata)} routes.")
         return 0
 
-    check_shell(origin, "/", route_metadata["/"], args, failures)
-
-    for route in canonical_routes:
-        check_canonical_route(
-            origin, route, route_metadata[route], args, failures
-        )
-
     canonical_route_set = set(canonical_routes)
     app_redirects = [
         rule
         for rule in local_redirects
         if normalize_route_path(rule.destination) in canonical_route_set
     ]
-    for rule in app_redirects:
-        check_legacy_redirect(
-            origin, rule, route_metadata, args, failures
-        )
+    checks = [partial(check_shell, origin, "/", route_metadata["/"], args)]
+    checks.extend(
+        partial(check_canonical_route, origin, route, route_metadata[route], args)
+        for route in canonical_routes
+    )
+    checks.extend(
+        partial(check_legacy_redirect, origin, rule, route_metadata, args)
+        for rule in app_redirects
+    )
+    checks.append(partial(check_unknown_route, origin, args))
 
-    check_unknown_route(origin, args, failures)
+    # Keep each redirect and its shell together. map yields results in input order.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for route_failures in pool.map(collect_failures, checks):
+            failures.extend(route_failures)
 
     if failures:
         return report_failures("Deployed", failures)
