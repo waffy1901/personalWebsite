@@ -1,4 +1,5 @@
 const { test: base, expect } = require("@playwright/test")
+const { observeNetwork } = require("./network-evidence")
 
 const telemetryGuardMarker = "__playwrightTelemetryGuardActive"
 
@@ -62,8 +63,11 @@ const test = base.extend({
     { auto: true },
   ],
   runtimeEvidence: [
-    async ({ browser, page }, use, testInfo) => {
+    async ({ browser, page, baseURL }, use, testInfo) => {
       const viewport = page.viewportSize()
+      const production = process.env.PLAYWRIGHT_LOCAL_PREVIEW !== "1" &&
+        testInfo.project.metadata.browserEngine === "chromium"
+      const network = production ? observeNetwork(page, baseURL) : null
 
       testInfo.annotations.push({
         type: "browser",
@@ -77,6 +81,14 @@ const test = base.extend({
       try {
         await use()
       } finally {
+        if (network && ["failed", "timedOut"].includes(testInfo.status)) {
+          const delayedScript = testInfo.annotations.find(({ type }) => type === "delayed-script")
+          console.log("First-party network evidence", JSON.stringify({
+            retry: testInfo.retry,
+            delayedScript: delayedScript?.description,
+            ...network(),
+          }))
+        }
         const url = page.url()
         let route = "not-navigated"
 

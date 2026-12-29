@@ -843,14 +843,15 @@ for (const route of delayedLazyRouteExpectations) {
     await page.route("**/assets/*.js", async (requestRoute) => {
       const pathname = new URL(requestRoute.request().url()).pathname
       if (pathname.includes(`/assets/${route.chunk}-`)) {
+        testInfo.annotations.push({ type: "delayed-script", description: pathname.slice(0, 200) })
         chunkWasDelayed = true
         await chunkGate
       }
       await requestRoute.continue()
     })
 
-    await page.goto(route.path, { waitUntil: "domcontentloaded" })
     try {
+      await page.goto(route.path, { waitUntil: "domcontentloaded" })
       await expect(page.locator("[data-route-loading-fallback]")).toBeVisible()
       expect(chunkWasDelayed, `${route.chunk} lazy chunk should be delayed`).toBe(true)
       const fallbackGeometry = await routeShellGeometry(page)

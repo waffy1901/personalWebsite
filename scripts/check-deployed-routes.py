@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -231,6 +232,14 @@ def normalize_route_path(path):
 
 
 def fetch(url, timeout, retries, retry_delay, *, follow=False, head=False):
+    default_head = head and timeout is None and retries is None and retry_delay is None
+    if timeout is None:
+        timeout = 5 if head else 30
+    if retries is None:
+        retries = 2 if head else 3
+    if retry_delay is None:
+        retry_delay = 1 if head else 5
+
     command = [
         "curl",
         "--silent",
@@ -251,11 +260,16 @@ def fetch(url, timeout, retries, retry_delay, *, follow=False, head=False):
         command.append("--location")
     if head:
         command.append("--head")
+    if default_head:
+        # Allow the last attempt to start just after 12s, but cap long Retry-After waits.
+        command.extend(["--retry-max-time", "13"])
 
     command.extend(
         [
             "--write-out",
-            f"\n{CURL_MARKER}%{{http_code}}\t%{{url_effective}}\t%{{redirect_url}}",
+            f"\n{CURL_MARKER}%{{http_code}}\t%{{url_effective}}\t%{{redirect_url}}"
+            "\t%{time_namelookup}\t%{time_connect}\t%{time_appconnect}"
+            "\t%{time_starttransfer}\t%{time_total}",
             url,
         ]
     )
@@ -266,19 +280,32 @@ def fetch(url, timeout, retries, retry_delay, *, follow=False, head=False):
         text=True,
     )
 
+    body, marker, metadata = result.stdout.rpartition(f"\n{CURL_MARKER}")
+    fields = metadata.split("\t") if marker else []
     if result.returncode != 0:
-        raise RuntimeError(f"Could not fetch {url}: {result.stderr.strip()}")
+        method = "HEAD" if head else "GET"
+        detail = re.sub(r"https?://\S+", "<url>", result.stderr.strip(), flags=re.I)
+        detail = detail or f"curl exit {result.returncode}"
+        error = f"Could not fetch {method} {urlsplit(url).path}: {detail}"
+        # curl writes final-attempt timings even on timeouts. Never log response data.
+        if (
+            len(fields) == 8
+            and re.fullmatch(r"[0-9]{3}", fields[0])
+            and all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", t) for t in fields[3:])
+        ):
+            dns, connect, tls, first_byte, total = fields[3:]
+            error += (
+                f" (last attempt: HTTP {fields[0]}, dns={dns}s connect={connect}s "
+                f"tls={tls}s first_byte={first_byte}s total={total}s)"
+            )
+        raise RuntimeError(error)
 
-    marker = f"\n{CURL_MARKER}"
-    if marker not in result.stdout:
+    if not marker:
         raise RuntimeError(f"Could not parse curl response for {url}.")
-
-    body, metadata = result.stdout.rsplit(marker, 1)
-    fields = metadata.split("\t")
-    if len(fields) != 3:
+    if len(fields) != 8:
         raise RuntimeError(f"Could not parse curl metadata for {url}.")
 
-    raw_status, effective_url, redirect_url = fields
+    raw_status, effective_url, redirect_url = fields[:3]
     return CurlResponse(int(raw_status), effective_url, redirect_url, body)
 
 
@@ -532,9 +559,9 @@ def main():
         type=Path,
         help="Check build output offline. Relative paths use the working directory.",
     )
-    parser.add_argument("--timeout", type=int, default=30)
-    parser.add_argument("--retries", type=int, default=3)
-    parser.add_argument("--retry-delay", type=int, default=5)
+    parser.add_argument("--timeout", type=int, help="Seconds per attempt (HEAD 5, GET 30).")
+    parser.add_argument("--retries", type=int, help="Retries per request (HEAD 2, GET 3).")
+    parser.add_argument("--retry-delay", type=int, help="Seconds between retries (HEAD 1, GET 5).")
     args = parser.parse_args()
 
     repo_root = Path(args.repo).resolve()
