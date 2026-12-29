@@ -244,7 +244,7 @@ class DeployedRoutesTest(unittest.TestCase):
 
         self.assertEqual(failures, [])
 
-    def run_deployed_check(self, fetch):
+    def run_deployed_check(self, fetch, *options):
         origin = "https://preview.example"
         paths = ["/about", "/contact", "/projects"]
         routes = {path: replace(EXPECTED, path=path) for path in ["/", *paths]}
@@ -254,13 +254,76 @@ class DeployedRoutesTest(unittest.TestCase):
         ]
         stderr = StringIO()
         with (
-            patch.object(sys, "argv", [str(CHECKER_PATH), "--site-url", origin]),
+            patch.object(sys, "argv", [str(CHECKER_PATH), "--site-url", origin, *options]),
             patch.object(CHECKER, "load_route_metadata", return_value=routes),
             patch.object(CHECKER, "load_redirect_rules", return_value=(paths, redirects)),
             patch.object(CHECKER, "fetch", new=fetch),
             redirect_stderr(stderr),
         ):
             return CHECKER.main(), stderr.getvalue()
+
+    def test_only_redirect_heads_default_to_short_retries_and_cli_overrides_apply(self):
+        def response(command, **kwargs):
+            url = command[-1]
+            head = "--head" in command
+            legacy = url.endswith("/Projects")
+            destination = "https://preview.example/projects/" if legacy else url + "/"
+            status = 301 if head else 200
+            body = "" if head else shell_html()
+            if url.endswith(CHECKER.UNKNOWN_ROUTE):
+                status = 404
+                body = '<title>Page not found</title><meta name="robots" content="noindex,nofollow">'
+            fields = {
+                "http_code": str(status),
+                "url_effective": destination if "--location" in command else url,
+                "redirect_url": destination if head else "",
+                "time_namelookup": "0.001", "time_connect": "0.002",
+                "time_appconnect": "0.003", "time_starttransfer": "0.004",
+                "time_total": "0.005",
+            }
+            metadata = command[command.index("--write-out") + 1]
+            for name, value in fields.items():
+                metadata = metadata.replace(f"%{{{name}}}", value)
+            return types.SimpleNamespace(returncode=0, stdout=body + metadata)
+
+        for options in ([], ["--timeout", "9", "--retries", "0", "--retry-delay", "0"]):
+            with (
+                self.subTest(options=options),
+                patch.object(CHECKER.subprocess, "run", side_effect=response) as run,
+                redirect_stdout(StringIO()),
+            ):
+                self.assertEqual(self.run_deployed_check(CHECKER.fetch, *options), (0, ""))
+                commands = [args[0] for args, _ in run.call_args_list]
+                self.assertEqual(len(commands), 10)
+                self.assertEqual(sum("--head" in cmd for cmd in commands), 4)
+                self.assertEqual(sum("--location" in cmd for cmd in commands), 1)
+                for cmd in commands:
+                    head = "--head" in cmd
+                    defaults = ["5", "2", "1"] if head else ["30", "3", "5"]
+                    flags = ["--max-time", "--retry", "--retry-delay"]
+                    self.assertEqual([cmd[cmd.index(f) + 1] for f in flags], options[1::2] or defaults)
+                    self.assertEqual("--retry-max-time" in cmd, head and not options)
+                    if head and not options:
+                        self.assertEqual(cmd[cmd.index("--retry-max-time") + 1], "13")
+
+    def test_timeout_reports_only_path_curl_error_and_last_attempt_timings(self):
+        url = "https://user:secret@preview.example/projects?key=secret"
+        result = types.SimpleNamespace(
+            returncode=28,
+            stderr=f"curl: (28) Operation timed out for {url}",
+            stdout=f"secret body\n{CHECKER.CURL_MARKER}000\t{url}\t\t0.1\t0.2\t0.3\t0\t5.001",
+        )
+        with patch.object(CHECKER.subprocess, "run", return_value=result):
+            with self.assertRaises(RuntimeError) as caught:
+                CHECKER.fetch(url, None, None, None, head=True)
+            error = str(caught.exception)
+            self.assertNotIn("secret", error)
+            self.assertIn("HEAD /projects: curl: (28) Operation timed out", error)
+            self.assertIn("HTTP 000, dns=0.1s connect=0.2s tls=0.3s first_byte=0s total=5.001s", error)
+
+            result.stdout = "secret partial response"
+            with self.assertRaisesRegex(RuntimeError, r"GET /projects: curl: \(28\)"):
+                CHECKER.fetch(url, None, None, None)
 
     def test_four_workers_report_all_failures_in_route_order(self):
         workers = set()

@@ -39,8 +39,8 @@ module.exports = defineConfig({
     browserName: "chromium",
     serviceWorkers: "block",
     screenshot: "only-on-failure",
-    trace: "on-first-retry",
-    navigationTimeout: 30_000,
+    trace: useLocalPreview ? "on-first-retry" : "retain-on-first-failure",
+    navigationTimeout: useLocalPreview ? 30_000 : 10_000,
   },
   projects: [
     {
