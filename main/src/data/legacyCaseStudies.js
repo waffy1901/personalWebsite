@@ -61,6 +61,7 @@ export const legacyCaseStudies = [
     ],
     sections: [
       {
+        id: "problem",
         heading: "Problem",
         paragraphs: [
           "The service supported transaction-critical traffic with a fixed 20-pod deployment. HPA had not actually been enabled: its minimum and maximum replica counts were equal, so it could not change capacity in response to demand.",
@@ -68,6 +69,7 @@ export const legacyCaseStudies = [
         ],
       },
       {
+        id: "ownership-and-validation",
         heading: "Ownership and validation",
         paragraphs: [
           "A reliability engineering director asked for HPA to be enabled urgently. I tested over a weekend and concluded from those tests that enabling HPA could have avoided an outage. That is a test-informed counterfactual, not proof that a production outage was prevented.",
@@ -75,6 +77,7 @@ export const legacyCaseStudies = [
         ],
       },
       {
+        id: "decision-and-tradeoff",
         heading: "Decision and tradeoff",
         paragraphs: [
           "Keeping equal replica bounds makes capacity predictable, but leaves demand spikes dependent on manual capacity changes. Allowing HPA to vary replicas gives the service room to respond to resource pressure, at the cost of a larger and changing resource footprint. The production range moved to 50-100 pods rather than the previous fixed 20.",
@@ -82,6 +85,7 @@ export const legacyCaseStudies = [
         ],
       },
       {
+        id: "outcome",
         heading: "Outcome",
         paragraphs: [
           "After rollout, mean latency moved from 121 ms to 72 ms (reported as 40% lower), weekly requests increased from 24.9M to 34.8M, and average CPU usage decreased 26%. The existing result also reports 89% fewer errors, but whether that measure is an error count or a normalized rate remains unconfirmed.",
@@ -89,6 +93,7 @@ export const legacyCaseStudies = [
         ],
       },
       {
+        id: "evidence-and-limits",
         heading: "Evidence and limits",
         paragraphs: [
           "The measurements came from Grafana. I recall averages over approximately 30-day baseline and comparison periods; exact dates and the error measure's denominator are not confirmed. The weekly request figures describe throughput and should not be treated as those periods' total request counts.",
@@ -96,6 +101,7 @@ export const legacyCaseStudies = [
         ],
       },
       {
+        id: "lesson",
         heading: "Lesson",
         paragraphs: [
           "The first check is whether autoscaling has room to act: a configured HPA with equal bounds still leaves the service at fixed capacity. The next check is service behavior across multiple signals and changing traffic, with measurement limits stated alongside the results.",
@@ -103,7 +109,7 @@ export const legacyCaseStudies = [
       },
     ],
     causalDiagram: {
-      afterSection: "Decision and tradeoff",
+      afterSection: "decision-and-tradeoff",
       title: "How bounded autoscaling changes capacity",
       description:
         "Workload demand creates resource pressure. CPU, with memory added later, informs HPA's replica decision within minimum and maximum bounds. The resulting service capacity affects latency, errors, and throughput, which I compared in Grafana.",
@@ -137,7 +143,7 @@ export const legacyCaseStudies = [
         "As replica capacity changes, the resource pressure from ongoing demand can change too, informing subsequent scaling decisions. Grafana is the observation tool in this account; this diagram does not identify the HPA metrics source or ingestion path.",
     },
     configurationExample: {
-      afterSection: "Decision and tradeoff",
+      afterSection: "decision-and-tradeoff",
       title: "Replica bounds illustration",
       description:
         "Sanitized, incomplete illustration using the already-public fixed capacity and later range. These bounds alone are not a deployable HPA manifest; metric targets and other configuration are omitted.",
@@ -217,6 +223,7 @@ export const legacyCaseStudies = [
     ],
     sections: [
       {
+        id: "problem",
         heading: "Problem",
         paragraphs: [
           "Several legacy Java 1.8 Tomcat services still supported mission-critical transaction systems, but their deployment paths were no longer healthy enough to safely support a coordinated Cassandra credential rotation.",
@@ -224,6 +231,7 @@ export const legacyCaseStudies = [
         ],
       },
       {
+        id: "approach",
         heading: "Approach",
         paragraphs: [
           "I reconstructed the deployment workflows by reverse-reading repository behavior, CI/CD expectations, authentication failures, and environment assumptions. The work centered on restoring a reproducible release path rather than patching one-off failures.",
@@ -231,6 +239,7 @@ export const legacyCaseStudies = [
         ],
       },
       {
+        id: "outcome",
         heading: "Outcome",
         paragraphs: [
           "The recovered workflows enabled zero-downtime Cassandra credential rotation across 8 repositories and removed a critical platform outage risk tied to unmanaged legacy services.",
@@ -302,6 +311,7 @@ export const legacyCaseStudies = [
     ],
     sections: [
       {
+        id: "problem",
         heading: "Problem",
         paragraphs: [
           "Manual reconciliation of infectious disease case counts was expensive and repetitive, especially when comparing CDC data with reporting from all 50 state health departments.",
@@ -309,6 +319,7 @@ export const legacyCaseStudies = [
         ],
       },
       {
+        id: "approach",
         heading: "Approach",
         paragraphs: [
           "I led a six-person team while contributing as a full-stack developer. We built Python comparison workflows, a FastAPI endpoint for statistics backed by SQLite, and a React interface for discrepancy exploration.",
@@ -316,6 +327,7 @@ export const legacyCaseStudies = [
         ],
       },
       {
+        id: "outcome",
         heading: "Outcome",
         paragraphs: [
           "The project saved an estimated 5000+ hours of manual reconciliation annually and incorporated feedback from CDC computer scientists plus representatives from 25+ state health departments.",

@@ -557,7 +557,7 @@ const buildAiSummary = (model, portfolio) => {
       for (const section of caseStudy.sections) {
         add(...bullet(`${section.heading}:`))
         for (const paragraph of section.paragraphs) add(...wrapText(paragraph), "")
-        if (caseStudy.causalDiagram.afterSection === section.heading) {
+        if (caseStudy.causalDiagram.afterSection === section.id) {
           const diagram = caseStudy.causalDiagram
           add(...bullet(`${diagram.title}: ${diagram.description}`))
           diagram.steps.forEach((step, index) => {
@@ -568,7 +568,7 @@ const buildAiSummary = (model, portfolio) => {
           })
           add(...wrapText(diagram.feedback), "")
         }
-        if (caseStudy.configurationExample?.afterSection === section.heading) {
+        if (caseStudy.configurationExample?.afterSection === section.id) {
           const example = caseStudy.configurationExample
           add(...bullet(`${example.title}: ${example.description}`))
           for (const snippet of example.examples) {

@@ -122,6 +122,45 @@ for (const route of canonicalRoutes) {
   })
 }
 
+test("case-study section links keep keyboard focus below the header across reload and history", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  const route = "/case-studies/booking-security-cicd-recovery/"
+  const decision = "decision-and-tradeoff"
+  const recovery = "verification-and-recovery"
+  const expectSection = async (id) => {
+    await expect(page).toHaveURL(`${route}#${id}`)
+    const heading = page.locator(`h2#${id}`)
+    await expect(heading).toBeFocused()
+    await expect.poll(() => heading.evaluate((element) => {
+      const header = globalThis.document.querySelector("header").getBoundingClientRect()
+      const bounds = element.getBoundingClientRect()
+      return bounds.top >= Math.max(0, header.bottom) && bounds.bottom <= globalThis.innerHeight
+    })).toBe(true)
+  }
+
+  await page.goto(`${route}#${decision}`)
+  await expectRenderedRoute(page, route)
+  await expectSection(decision)
+  await page.reload()
+  await expectRenderedRoute(page, route)
+  await expectSection(decision)
+
+  const contents = page.getByRole("navigation", { name: "On this page" })
+  const jump = contents.getByRole("link", { name: "Verification and recovery" })
+  await focusByKeyboard(page, jump, { reverse: true })
+  await page.keyboard.press("Enter")
+  await expectSection(recovery)
+  await page.keyboard.press("Tab")
+  await expect(page.getByRole("link", { name: "Permalink to Verification and recovery" })).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expectSection(recovery)
+
+  await page.goBack()
+  await expectSection(decision)
+  await page.goForward()
+  await expectSection(recovery)
+})
+
 test("expanded project details remain accessible", async ({ page }, testInfo) => {
   const route = "/projects/"
   await openRoute(page, route)

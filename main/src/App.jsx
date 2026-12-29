@@ -147,6 +147,44 @@ class RouteErrorBoundary extends Component {
   }
 }
 
+function getSectionTarget(hash) {
+  if (!hash) return null
+  try {
+    const heading = document.getElementById(decodeURIComponent(hash.slice(1)))
+    return heading?.hasAttribute("data-case-study-section") ? heading : null
+  } catch {
+    return null
+  }
+}
+
+// Mount inside Suspense so the displayed route's lazy content is ready before
+// choosing between a section jump and the usual forward-navigation reset.
+function RouteFocus({ route }) {
+  useEffect(() => {
+    const { location, navigationType } = route
+    if (location.state?.projectDetailChange) return
+
+    const heading = getSectionTarget(location.hash)
+    if (heading) {
+      // Let the browser restore history scroll before positioning the heading.
+      const frame = requestAnimationFrame(() => {
+        const header = document.querySelector("header")
+        const stickyHeight = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0
+        heading.style.scrollMarginTop = `${stickyHeight + 32}px`
+        heading.focus({ preventScroll: true })
+        heading.scrollIntoView?.({ block: "start", behavior: "instant" })
+      })
+      return () => cancelAnimationFrame(frame)
+    }
+
+    if (navigationType !== "PUSH" && navigationType !== "REPLACE") return
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" })
+    document.getElementById("main-content")?.focus({ preventScroll: true })
+  }, [route])
+
+  return null
+}
+
 function App() {
   const location = useLocation()
   const navigationType = useNavigationType()
@@ -168,22 +206,6 @@ function App() {
       setDisplayedRoute({ location, navigationType })
     })
   }, [location, navigationType, routePending])
-
-  useEffect(() => {
-    // Project controls manage focus within the current route.
-    if (projectDetailChange) return
-
-    if (
-      displayedRoute.navigationType !== "PUSH" &&
-      displayedRoute.navigationType !== "REPLACE"
-    ) {
-      return
-    }
-
-    const scrollToTop = { top: 0, left: 0, behavior: "instant" }
-    window.scrollTo(scrollToTop)
-    document.getElementById("main-content")?.focus({ preventScroll: true })
-  }, [displayedRoute, projectDetailChange])
 
   usePageTracking()
 
@@ -213,6 +235,7 @@ function App() {
           fallback={<RouteErrorFallback currentPath={displayedLocation.pathname} />}
         >
           <Suspense fallback={<RouteLoadingFallback />}>
+            <RouteFocus route={displayedRoute} />
             <div data-route-ready={displayedLocation.pathname}>
               <Routes location={displayedLocation}>
               <Route caseSensitive path="/" element={<Home />} />

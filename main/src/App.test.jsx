@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SubmissionError } from "@formspree/core"
 import { caseStudyReadingMinutes } from "../scripts/case-study-reading-time.mjs"
 import App, { DelayedRoutePendingIndicator } from "./App.jsx"
+import CaseStudyContent from "./components/CaseStudyContent.jsx"
 import CaseStudyReadingTime from "./components/CaseStudyReadingTime.jsx"
 import { caseStudies } from "./data/caseStudies.js"
 import { recentCaseStudies } from "./data/recentCaseStudies.js"
@@ -783,6 +784,50 @@ describe("App routes", () => {
     ).toBeInTheDocument()
   })
 
+  it.each(caseStudies)("links every $slug narrative heading exactly once from the contents and its permalink", async (study) => {
+    const path = `/case-studies/${study.slug}/`
+    renderRoute(path)
+    const contents = await screen.findByRole("navigation", { name: "On this page" })
+    const links = within(contents).getAllByRole("link")
+    expect(links).toHaveLength(study.sections.length)
+    study.sections.forEach(({ id, heading }, index) => {
+      expect(id).toMatch(/^[a-z]+(?:-[a-z]+)*$/)
+      const target = screen.getByRole("heading", { level: 2, name: heading })
+      expect(target).toHaveAttribute("id", id)
+      expect(document.querySelectorAll(`[id="${id}"]`)).toHaveLength(1)
+      expect(links[index]).toHaveAccessibleName(heading)
+      expect(links[index]).toHaveAttribute("href", `${path}#${id}`)
+      expect(screen.getByRole("link", { name: `Permalink to ${heading}` })).toHaveAttribute("href", `${path}#${id}`)
+    })
+  })
+
+  it("keeps the autoscaling decision URL and its illustrations through a heading edit and reorder", () => {
+    const study = caseStudies.find(({ slug }) => slug === "kubernetes-autoscaling")
+    const path = "/case-studies/kubernetes-autoscaling/#decision-and-tradeoff"
+    const sections = study.sections.toReversed().map((section) =>
+      section.id === "decision-and-tradeoff" ? { ...section, heading: "Capacity choices" } : section
+    )
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <CaseStudyContent caseStudy={{ ...study, sections }} />
+      </MemoryRouter>
+    )
+    const heading = screen.getByRole("heading", { name: "Capacity choices" })
+    expect(heading).toHaveAttribute("id", "decision-and-tradeoff")
+    expect(screen.getByRole("link", { name: "Capacity choices" })).toHaveAttribute("href", path)
+    expect(screen.getByRole("link", { name: "Permalink to Capacity choices" })).toHaveAttribute("href", path)
+    const diagram = screen.getByRole("figure", { name: study.causalDiagram.title })
+    expect(heading.closest("section").nextElementSibling).toBe(diagram)
+    expect(diagram.nextElementSibling).toHaveTextContent(study.configurationExample.title)
+  })
+
+  it.each(["", "#", "#missing", "#case-study-flow", "#%E0%A4%A"])("ignores non-narrative case-study fragments %s", async (hash) => {
+    renderRoute(`/case-studies/kubernetes-autoscaling/${hash}`)
+    await screen.findByRole("navigation", { name: "On this page" })
+    expect(document.body).toHaveFocus()
+    expect(window.scrollTo).not.toHaveBeenCalled()
+  })
+
   it.each(deferredCaseStudies)("renders the complete $slug story with an ordered diagram", async (caseStudy) => {
     renderRoute(`/case-studies/${caseStudy.slug}/`)
     expect(await screen.findByRole("heading", { name: caseStudy.title, level: 1 })).toBeInTheDocument()
@@ -1018,6 +1063,30 @@ describe("App routes", () => {
       "/",
       "/projects/",
     ])
+  })
+
+  it("focuses case-study targets while preserving the query, canonical URL and single pathname-only page view", async () => {
+    const user = userEvent.setup()
+    vi.stubEnv("VITE_GA_MEASUREMENT_ID", "G-TEST123")
+    const path = "/case-studies/booking-security-cicd-recovery/"
+    renderBrowserRoute(`${path}?source=review#decision-and-tradeoff`)
+    const decision = await screen.findByRole("heading", { name: "Decision and tradeoff" })
+    await waitFor(() => expect(decision).toHaveFocus())
+    const contents = screen.getByRole("navigation", { name: "On this page" })
+    await user.click(within(contents).getByRole("link", { name: "Verification and recovery" }))
+    const verification = screen.getByRole("heading", { name: "Verification and recovery" })
+    await waitFor(() => expect(verification).toHaveFocus())
+    expect(window.location.search + window.location.hash).toBe("?source=review#verification-and-recovery")
+    await user.tab()
+    expect(screen.getByRole("link", { name: "Permalink to Verification and recovery" })).toHaveFocus()
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(verification).toHaveFocus())
+    expect(window.scrollTo).not.toHaveBeenCalled()
+    expect(document.querySelector('link[rel="canonical"]')).toHaveAttribute("href", `https://waffy.dev${path}`)
+    expect(getAnalyticsEvents("page_view")).toEqual([
+      ["event", "page_view", expect.objectContaining({ page_path: path, page_location: `http://localhost:3000${path}` })],
+    ])
+    expect(getAnalyticsEvents("case_study_link_click")).toHaveLength(0)
   })
 
   it("resets scroll and focuses the route main for forward navigation", async () => {
