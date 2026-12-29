@@ -132,7 +132,7 @@ async function expectDiagramTextReadable(diagram) {
 
 for (const width of [320, 390, 640, 768, 1024, 1440]) {
   for (const enlargement of ["none", "text-only", "root-font"]) {
-    test(`system diagram text is readable at ${width}px with ${enlargement} enlargement`, async ({ page, baseURL }, testInfo) => {
+    test(`system diagram text is readable at ${width}px with ${enlargement} enlargement`, { tag: "@layout" }, async ({ page, baseURL }, testInfo) => {
       test.skip(!useLocalPreview, "System diagram layout checks run only against the isolated loopback build")
       test.skip(testInfo.project.metadata.viewportClass !== "desktop", "Explicit width profiles run once per browser engine")
       expect(new URL(baseURL).hostname).toBe("127.0.0.1")
@@ -204,7 +204,7 @@ async function expectProofTextWithinClippingPanel(proof, panelSelector) {
 }
 
 for (const width of [320, 390]) {
-  test(`new proof text stays within clipping panels at ${width}px / 200% root font`, async ({ page }, testInfo) => {
+  test(`new proof text stays within clipping panels at ${width}px / 200% root font`, { tag: "@layout" }, async ({ page }, testInfo) => {
     test.skip(!useLocalPreview, "Root-font proof checks run only against the isolated loopback build")
     test.skip(testInfo.project.metadata.viewportClass !== "desktop", "Explicit width profiles run once per browser engine")
     await page.setViewportSize({ width, height: 1000 })
@@ -263,7 +263,7 @@ async function cardLogoGeometry(card) {
 
 for (const width of [320, 390]) {
   for (const route of ["/projects/", "/experience/"]) {
-    test(`delayed card logos preserve geometry and normal-motion Details activation on ${route} at ${width}px`, async ({ page }, testInfo) => {
+    test(`delayed card logos preserve geometry and normal-motion Details activation on ${route} at ${width}px`, { tag: "@layout" }, async ({ page }, testInfo) => {
       test.skip(!useLocalPreview, "Delayed-logo checks run only against the isolated loopback build")
       test.skip(testInfo.project.metadata.viewportClass !== "desktop", "Explicit width profiles run once per browser engine")
       await page.setViewportSize({ width, height: 1000 })
@@ -350,7 +350,7 @@ for (const width of [320, 390]) {
 
 for (const width of [320, 390, 640, 1024, 1440]) {
   for (const textScale of [1, 2]) {
-    test(`visible outcomes remain discoverable and contained at ${width}px / ${textScale * 100}% text`, async ({ page }, testInfo) => {
+    test(`visible outcomes remain discoverable and contained at ${width}px / ${textScale * 100}% text`, { tag: "@layout" }, async ({ page }, testInfo) => {
       test.skip(!useLocalPreview, "Issue 264 layout checks run only against the isolated loopback build")
       test.skip(testInfo.project.metadata.viewportClass !== "desktop", "Explicit width profiles run once per browser engine")
       await page.setViewportSize({ width, height: 1000 })
@@ -469,7 +469,7 @@ for (const [width, height, textScales, rootFont = false] of [
 ]) {
   const viewport = height === 1000 ? `${width}px` : `${width}x${height}px`
   for (const textScale of textScales) {
-    test(`current-role disclosure stays readable at ${viewport} / ${textScale * 100}% ${rootFont ? "root font" : "text"}`, async ({ page }, testInfo) => {
+    test(`current-role disclosure stays readable at ${viewport} / ${textScale * 100}% ${rootFont ? "root font" : "text"}`, { tag: "@layout" }, async ({ page }, testInfo) => {
       test.skip(!useLocalPreview, "Disclosure layout checks use the isolated loopback build")
       test.skip(testInfo.project.metadata.viewportClass !== "desktop", "Explicit width profiles run once per browser engine")
       await page.setViewportSize({ width, height })
