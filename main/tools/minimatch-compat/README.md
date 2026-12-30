@@ -4,7 +4,7 @@ ESLint 9 and eslint-plugin-react use the legacy callable minimatch API.
 Minimatch 11 exports a CommonJS object and named ESM exports.
 
 This private development-tool adapter forwards matching to the exact official
-`minimatch@11.0.10` package, installed under the `minimatch-patched` npm alias.
+`minimatch@11.0.25` package, installed under the `minimatch-patched` npm alias.
 It exposes the legacy callable CommonJS export with the current named properties,
 and an ESM default export alongside the current named exports. It contains no
 matcher implementation and has no install scripts.
