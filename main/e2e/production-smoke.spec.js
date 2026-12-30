@@ -626,7 +626,7 @@ for (const profile of [
 ]) {
   test.describe(`responsive resume ${profile.name}`, () => {
     test.use({ viewport: { width: profile.width, height: profile.height }, deviceScaleFactor: profile.dpr, isMobile: profile.width === 390, hasTouch: profile.width === 390 })
-    test("selects a sharp source and preserves image space while it loads", async ({ page }, testInfo) => {
+    test("selects a sharp source and preserves image space while it loads", async ({ page, gotoInitial }, testInfo) => {
       // Each profile sets its own viewport/DPR; don't duplicate across projects.
       test.skip(
         testInfo.project.metadata.viewportClass !== "desktop",
@@ -650,7 +650,7 @@ for (const profile of [
         await imageGate
         await route.continue()
       })
-      await page.goto("/resume/", { waitUntil: "domcontentloaded" })
+      await gotoInitial("/resume/", { waitUntil: "domcontentloaded" })
       const preview = page.getByRole("img", { name: "Preview of Waffy Ahmed's resume" })
       await expect(preview).toBeVisible()
       await page.evaluate(() => globalThis.document.fonts.ready)
@@ -830,6 +830,7 @@ const setViewportScrollY = (page, scrollY) =>
 for (const route of delayedLazyRouteExpectations) {
   test(`${route.path} keeps the footer below the mobile viewport through lazy mount`, async ({
     page,
+    gotoInitial,
   }, testInfo) => {
     test.skip(
       testInfo.project.metadata.viewportClass !== "mobile",
@@ -851,7 +852,7 @@ for (const route of delayedLazyRouteExpectations) {
     })
 
     try {
-      await page.goto(route.path, { waitUntil: "domcontentloaded" })
+      await gotoInitial(route.path, { waitUntil: "domcontentloaded" })
       await expect(page.locator("[data-route-loading-fallback]")).toBeVisible()
       expect(chunkWasDelayed, `${route.chunk} lazy chunk should be delayed`).toBe(true)
       const fallbackGeometry = await routeShellGeometry(page)
@@ -903,11 +904,12 @@ for (const route of delayedLazyRouteExpectations) {
 for (const route of canonicalRouteExpectations) {
   test(`${route.path} hydrates without horizontal overflow`, async ({
     page,
+    gotoInitial,
     baseURL,
   }) => {
     const monitor = monitorPage(page, baseURL)
 
-    await page.goto(route.path, { waitUntil: "domcontentloaded" })
+    await gotoInitial(route.path, { waitUntil: "domcontentloaded" })
     await expectHydratedRoute(page, route)
     await page.waitForLoadState("load")
 
@@ -918,6 +920,7 @@ for (const route of canonicalRouteExpectations) {
 
 test("mobile keyboard navigation keeps every primary-nav focus ring visible", async ({
   page,
+  gotoInitial,
   baseURL,
 }, testInfo) => {
   test.skip(
@@ -937,7 +940,7 @@ test("mobile keyboard navigation keeps every primary-nav focus ring visible", as
 
   const monitor = monitorPage(page, baseURL)
 
-  await page.goto("/", { waitUntil: "domcontentloaded" })
+  await gotoInitial("/", { waitUntil: "domcontentloaded" })
   await expectHydratedRoute(page, canonicalRouteExpectations[0])
 
   const navigation = page.getByRole("navigation", {
@@ -1007,11 +1010,12 @@ test("mobile keyboard navigation keeps every primary-nav focus ring visible", as
 
 test("unknown route renders the target-aware 404 and returns home", async ({
   page,
+  gotoInitial,
   baseURL,
 }) => {
   const monitor = monitorPage(page, baseURL)
 
-  const response = await page.goto("/not-a-real-route/", {
+  const response = await gotoInitial("/not-a-real-route/", {
     waitUntil: "domcontentloaded",
   })
 
@@ -1044,6 +1048,7 @@ test("unknown route renders the target-aware 404 and returns home", async ({
 
 test("client navigation resets forward scroll and preserves history scroll restoration", async ({
   page,
+  gotoInitial,
   baseURL,
 }) => {
   const monitor = monitorPage(page, baseURL)
@@ -1062,7 +1067,7 @@ test("client navigation resets forward scroll and preserves history scroll resto
     }
   })
 
-  await page.goto("/", { waitUntil: "domcontentloaded" })
+  await gotoInitial("/", { waitUntil: "domcontentloaded" })
   await expect(
     page.getByRole("heading", { level: 1, name: "Waffy Ahmed" })
   ).toBeVisible()
@@ -1303,10 +1308,10 @@ test("internal prototype link opens lazy project details and preserves keyboard 
   monitor.assertClean()
 })
 
-test("resume preview loads with real image dimensions", async ({ page, baseURL }) => {
+test("resume preview loads with real image dimensions", async ({ page, baseURL, gotoInitial }) => {
   const monitor = monitorPage(page, baseURL)
 
-  await page.goto("/resume/", { waitUntil: "domcontentloaded" })
+  await gotoInitial("/resume/", { waitUntil: "domcontentloaded" })
   const preview = page.getByRole("img", {
     name: "Preview of Waffy Ahmed's resume",
   })
@@ -1334,9 +1339,9 @@ test("resume preview loads with real image dimensions", async ({ page, baseURL }
   monitor.assertClean()
 })
 
-test("resume preview retains its PNG fallback when the source format is unsupported", async ({ page, baseURL }) => {
+test("resume preview retains its PNG fallback when the source format is unsupported", async ({ page, baseURL, gotoInitial }) => {
   const monitor = monitorPage(page, baseURL)
-  await page.goto("/resume/", { waitUntil: "domcontentloaded" })
+  await gotoInitial("/resume/", { waitUntil: "domcontentloaded" })
   const preview = page.getByRole("img", { name: "Preview of Waffy Ahmed's resume" })
   await expect(preview).toBeVisible()
   // Exercise picture format selection; a failed WebP request does not trigger
@@ -1355,12 +1360,13 @@ test("resume preview retains its PNG fallback when the source format is unsuppor
 
 test("contact form renders without submitting to Formspree", async ({
   page,
+  gotoInitial,
   baseURL,
   externalRequests,
 }) => {
   const monitor = monitorPage(page, baseURL)
 
-  await page.goto("/contact/", { waitUntil: "domcontentloaded" })
+  await gotoInitial("/contact/", { waitUntil: "domcontentloaded" })
   await expect(page.getByRole("heading", { name: "Contact Form" })).toBeVisible()
   await expect(page.locator("form")).toBeVisible()
   const contactFields = page.locator(".mc-field")
