@@ -128,6 +128,7 @@ class DeployedRoutesTest(unittest.TestCase):
             10,
             0,
             0,
+            diagnostics=None,
             follow=False,
         )
         self.assertEqual(len(failures), 1)
@@ -169,6 +170,7 @@ class DeployedRoutesTest(unittest.TestCase):
                     10,
                     0,
                     0,
+                    diagnostics=None,
                     head=True,
                 ),
                 call(
@@ -176,6 +178,7 @@ class DeployedRoutesTest(unittest.TestCase):
                     10,
                     0,
                     0,
+                    diagnostics=None,
                     follow=False,
                 ),
             ],
@@ -279,12 +282,13 @@ class DeployedRoutesTest(unittest.TestCase):
                 "redirect_url": destination if head else "",
                 "time_namelookup": "0.001", "time_connect": "0.002",
                 "time_appconnect": "0.003", "time_starttransfer": "0.004",
-                "time_total": "0.005",
+                "time_total": "0.005", "http_version": "2", "num_connects": "1",
             }
             metadata = command[command.index("--write-out") + 1]
             for name, value in fields.items():
                 metadata = metadata.replace(f"%{{{name}}}", value)
-            return types.SimpleNamespace(returncode=0, stdout=body + metadata)
+            metadata = metadata.replace("%header{retry-after}", "")
+            return types.SimpleNamespace(returncode=0, stdout=(body + metadata).encode())
 
         for options in ([], ["--timeout", "9", "--retries", "0", "--retry-delay", "0"]):
             with (
@@ -299,31 +303,140 @@ class DeployedRoutesTest(unittest.TestCase):
                 self.assertEqual(sum("--location" in cmd for cmd in commands), 1)
                 for cmd in commands:
                     head = "--head" in cmd
-                    defaults = ["5", "2", "1"] if head else ["30", "3", "5"]
-                    flags = ["--max-time", "--retry", "--retry-delay"]
-                    self.assertEqual([cmd[cmd.index(f) + 1] for f in flags], options[1::2] or defaults)
-                    self.assertEqual("--retry-max-time" in cmd, head and not options)
-                    if head and not options:
-                        self.assertEqual(cmd[cmd.index("--retry-max-time") + 1], "13")
+                    timeout = "9" if options else "5" if head else "30"
+                    self.assertEqual(cmd[cmd.index("--max-time") + 1], timeout)
+                    self.assertFalse(any(flag.startswith("--retry") for flag in cmd))
+                    self.assertEqual(cmd[:2], ["curl", "--disable"])
 
-    def test_timeout_reports_only_path_curl_error_and_last_attempt_timings(self):
+    @staticmethod
+    def curl(code=0, status=200, body=b"complete", retry_after=""):
+        fields = (f"{status:03}", "https://preview.example/projects/", "",
+                  "0.1", "0.2", "0.3", "0", "5.001", "2", "1", retry_after)
+        metadata = "\n" + CHECKER.CURL_MARKER + "\t".join(fields)
+        return types.SimpleNamespace(returncode=code, stderr=b"secret error",
+                                     stdout=body + metadata.encode())
+
+    def test_fresh_process_recovers_without_partial_data_or_secret_diagnostics(self):
         url = "https://user:secret@preview.example/projects?key=secret"
-        result = types.SimpleNamespace(
-            returncode=28,
-            stderr=f"curl: (28) Operation timed out for {url}",
-            stdout=f"secret body\n{CHECKER.CURL_MARKER}000\t{url}\t\t0.1\t0.2\t0.3\t0\t5.001",
-        )
-        with patch.object(CHECKER.subprocess, "run", return_value=result):
-            with self.assertRaises(RuntimeError) as caught:
-                CHECKER.fetch(url, None, None, None, head=True)
-            error = str(caught.exception)
-            self.assertNotIn("secret", error)
-            self.assertIn("HEAD /projects: curl: (28) Operation timed out", error)
-            self.assertIn("HTTP 000, dns=0.1s connect=0.2s tls=0.3s first_byte=0s total=5.001s", error)
+        for code in (6, 7, 16, 18, 28, 52, 55, 56, 92):
+            with (
+                self.subTest(code=code),
+                patch.object(CHECKER.subprocess, "run", side_effect=[
+                    self.curl(code, 0, b"secret partial\xe2"), self.curl(),
+                ]) as run,
+                patch.object(CHECKER.time, "sleep") as sleep,
+            ):
+                logs = []
+                response = CHECKER.fetch(url, 9, 1, 2, diagnostics=logs)
+                self.assertEqual(response.body, "complete")
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(run.call_args_list[0].args, run.call_args_list[1].args)
+                self.assertNotIn("--retry", run.call_args.args[0])
+                sleep.assert_called_once_with(2)
+                self.assertEqual(len(logs), 1)
+                self.assertNotIn("secret", logs[0])
+                self.assertIn(f"GET /projects: attempt 1/2 curl exit {code}", logs[0])
+                self.assertIn("HTTP 000 protocol=2 new_connections=1", logs[0])
+                self.assertIn("dns=0.1s connect=0.2s tls=0.3s first_byte=0s total=5.001s", logs[0])
+                self.assertIn("attempt 2/2 curl exit 0 HTTP 200", logs[0])
 
-            result.stdout = "secret partial response"
-            with self.assertRaisesRegex(RuntimeError, r"GET /projects: curl: \(28\)"):
-                CHECKER.fetch(url, None, None, None)
+    def test_exhaustion_respects_default_budgets_and_explicit_limits(self):
+        for head, options, attempts, budget in (
+            (True, (None, None, None), 3, 17),
+            (False, (None, None, None), 4, 135),
+            (True, (3, 4, 2), 5, 23),
+            (False, (9, 0, 0), 1, 9),
+        ):
+            result = types.SimpleNamespace(returncode=28, stdout=b"secret partial response")
+            with (
+                self.subTest(head=head, options=options),
+                patch.object(CHECKER.subprocess, "run", return_value=result) as run,
+                patch.object(CHECKER.time, "monotonic", return_value=0),
+                patch.object(CHECKER.time, "sleep") as sleep,
+                self.assertRaises(RuntimeError) as caught,
+            ):
+                CHECKER.fetch("https://preview.example/projects?secret", *options, head=head)
+            self.assertEqual(run.call_count, attempts)
+            self.assertEqual(run.call_args.kwargs["timeout"], budget)
+            self.assertEqual(sleep.call_count, attempts - 1)
+            self.assertIn(f"attempt {attempts}/{attempts} curl exit 28", str(caught.exception))
+            self.assertNotIn("secret", str(caught.exception))
+
+    def test_head_retry_cannot_start_at_thirteen_seconds_even_after_sleep_overruns(self):
+        with (
+            patch.object(CHECKER.time, "monotonic", side_effect=[0, 0, 5, 6, 11, 13]),
+            patch.object(CHECKER.random, "uniform", return_value=1),
+            patch.object(CHECKER.time, "sleep") as sleep,
+            patch.object(CHECKER.subprocess, "run", return_value=self.curl(28, 0)) as run,
+            self.assertRaisesRegex(RuntimeError, "request deadline reached"),
+        ):
+            CHECKER.fetch("https://preview.example/projects", None, None, None, head=True)
+        self.assertEqual(sleep.call_args_list, [call(1), call(1)])
+        self.assertEqual([args.kwargs["timeout"] for args in run.call_args_list], [17, 11])
+
+    def test_hard_deadline_discards_subprocess_timeout_without_another_retry(self):
+        url = "https://user:secret@preview.example/projects?secret"
+        timeout = CHECKER.subprocess.TimeoutExpired(["curl", url], 135, output=b"secret partial")
+        with (
+            patch.object(CHECKER.subprocess, "run", side_effect=timeout) as run,
+            patch.object(CHECKER.time, "sleep") as sleep,
+            self.assertRaisesRegex(RuntimeError, "attempt 1/4 exceeded request deadline") as caught,
+        ):
+            CHECKER.fetch(url, None, None, None)
+        run.assert_called_once()
+        sleep.assert_not_called()
+        self.assertNotIn("secret", str(caught.exception))
+
+    def test_only_transient_http_statuses_retry_and_retry_after_is_bounded(self):
+        url = "https://preview.example/projects/"
+        for status in (408, 429, 500, 502, 503, 504):
+            with (
+                self.subTest(status=status),
+                patch.object(CHECKER.subprocess, "run", side_effect=[
+                    self.curl(status=status, body=b"partial", retry_after="3"), self.curl()]),
+                patch.object(CHECKER.time, "sleep") as sleep,
+            ):
+                self.assertEqual(CHECKER.fetch(url, 4, 1, 1).body, "complete")
+                sleep.assert_called_once_with(3)
+        with (
+            patch.object(CHECKER.subprocess, "run", return_value=self.curl(
+                status=429, retry_after="999")) as run,
+            patch.object(CHECKER.time, "sleep") as sleep,
+            self.assertRaisesRegex(RuntimeError, "retry delay exceeds"),
+        ):
+            CHECKER.fetch(url, None, None, None, head=True)
+        sleep.assert_not_called()
+        run.assert_called_once()
+        with (
+            patch.object(CHECKER.subprocess, "run", return_value=self.curl(status=503)) as run,
+            self.assertRaisesRegex(RuntimeError, "attempt 2/2 curl exit 0 HTTP 503"),
+        ):
+            CHECKER.fetch(url, 3, 1, 0)
+        self.assertEqual(run.call_count, 2)
+
+    def test_no_retry_on_nontransient_status_trust_redirect_or_parse_errors(self):
+        url = "https://preview.example/projects/"
+        for status in (301, 401, 403, 404, 501):
+            with patch.object(CHECKER.subprocess, "run", return_value=self.curl(status=status)) as run:
+                self.assertEqual(CHECKER.fetch(url, 5, 3, 0).status, status)
+                run.assert_called_once()
+        for result in (self.curl(60), self.curl(47), self.curl(body=b"\xff"),
+                       types.SimpleNamespace(returncode=0, stdout=b"secret body")):
+            with (patch.object(CHECKER.subprocess, "run", return_value=result) as run,
+                  self.assertRaises(RuntimeError) as caught):
+                CHECKER.fetch(url, 5, 3, 0)
+            run.assert_called_once()
+            self.assertNotIn("secret", str(caught.exception))
+
+    def test_404_still_requires_dedicated_title_and_robots(self):
+        args = types.SimpleNamespace(timeout=10, retries=3, retry_delay=0)
+        failures = []
+        with patch.object(CHECKER.subprocess, "run", return_value=self.curl(
+                status=404, body=b"<title>secret</title>")) as run:
+            CHECKER.check_unknown_route("https://preview.example", args, failures)
+        run.assert_called_once()
+        self.assertEqual(len(failures), 2)
+        self.assertNotIn("secret", str(failures))
 
     def test_four_workers_report_all_failures_in_route_order(self):
         workers = set()
@@ -340,9 +453,15 @@ class DeployedRoutesTest(unittest.TestCase):
                 # Force the home failure to arrive after a canonical failure.
                 if path == "/":
                     self.assertTrue(legacy_started.wait(timeout=5))
+            kwargs["diagnostics"].append(path)
             raise RuntimeError(f"Failed {path}")
 
-        status, stderr = self.run_deployed_check(fetch)
+        stdout = StringIO()
+        with redirect_stdout(stdout):
+            status, stderr = self.run_deployed_check(fetch)
+        self.assertEqual(stdout.getvalue().splitlines(), [
+            "/", "/about", "/contact", "/projects", "/Projects", CHECKER.UNKNOWN_ROUTE,
+        ])
         self.assertEqual(status, 1)
         self.assertEqual(len(workers), 4)
         self.assertEqual(stderr.splitlines(), [

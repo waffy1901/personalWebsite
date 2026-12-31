@@ -29,7 +29,7 @@ _spec.loader.exec_module(_deployment_evidence)
 REPO = "waffy1901/personalWebsite"
 PROJECT_URL = "https://github.com/users/waffy1901/projects/2"
 UPSTREAM = ".github/workflows/release-on-deploy.yml"
-UPSTREAM_HASH = "3d5736d0e5f6eb70dc68ba9f56f22a1d7ef97c8abc3c582d8561e294391644c8"
+UPSTREAM_HASH = "bb573380207bf417c83251317d975fb7ced3b30cd4ef7613b50f811182ae66d4"
 BOT_ID = 41898282  # GitHub's github-actions[bot], not a contract-supplied identity.
 SHA = re.compile(r"[0-9a-f]{40}")
 TASK = re.compile(r"^(\s*(?:[-*+] |[0-9]+[.)] )\[)([ xX])(\].*)$")
@@ -67,6 +67,7 @@ REQUIRED_STEPS = {
     "Create release": ["Verify CSP JSON-LD hash", "Validate immutable deployment",
                        "Validate deployed routes", "Validate deployed security headers",
                        "Validate deployed artifacts", "Validate legacy Netlify domain redirect",
+                       "Check deployment release inventory",
                        "Recheck published deployment before release", "Create GitHub release"],
 }
 
