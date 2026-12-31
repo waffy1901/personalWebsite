@@ -14,10 +14,11 @@ SITE = "synthetic-site-id"
 DEPLOY = "a" * 24
 OTHER = "b" * 24
 URL = f"https://{DEPLOY}--portfolio.netlify.app"
+CREATED = "2026-10-09T23:54:32.123Z"
 
 
 def deployment(**fields):
-    return {"id": DEPLOY, "site_id": SITE, "commit_ref": COMMIT,
+    return {"id": DEPLOY, "site_id": SITE, "commit_ref": COMMIT, "created_at": CREATED,
             "state": "ready", "context": "production", "skipped": False, **fields}
 
 
