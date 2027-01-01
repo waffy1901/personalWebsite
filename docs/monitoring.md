@@ -115,7 +115,11 @@ For an approved rollout, allow about 35 minutes in a private terminal.
   setup skips further test sends. Conflicts require inspection.
 - An interrupted request may already have taken effect. Check Grafana before
   retrying. Pause the check to stop usage and inspect both rule states if
-  activation failed. The two updates are separate. Remove only this run's
+  activation failed. The two updates are separate. On failure, setup checks
+  each attempted rule independently, pauses matching active rules and verifies
+  the result. It leaves replacements, changed settings and conflicting writes
+  alone. If recovery is incomplete, inspect both rules and confirm they are
+  paused before resuming. Remove only this run's
   leftover `waffy-home-test` rules, inhibition, contact and empty TEST folder.
   Verify removal of `waffy-setup-*` service accounts and temporary Synthetics
   access tokens. Cleanup runs on normal exits and handled errors but may fail

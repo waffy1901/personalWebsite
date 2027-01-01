@@ -21,6 +21,8 @@ BUILTIN = {"type": "prometheus", "uid": "grafanacloud-prom", "isDefault": True,
 ADMIN = "/api/instances/7/api/serviceaccounts"
 POLICY = "/api/v1/accesspolicies?region=prod-us-east-0"
 PREFIX = "/apis/rules.alerting.grafana.app/v1beta1/namespaces/stacks-7/alertrules"
+AVAILABILITY = PREFIX + "/waffy-home-availability"
+LATENCY = PREFIX + "/waffy-home-latency"
 OWNER = "/apis/notifications.alerting.grafana.app/v1beta1/namespaces/stacks-7/receivers"
 INHIBIT = OWNER.replace("receivers", "inhibitionrules")
 PROXY = "/api/datasources/proxy/uid/synthetics/sm"
@@ -129,6 +131,11 @@ class FakeCloud:
                 self.resources[path + "/" + name] = body
                 return body
             if method == "PATCH":
+                meta = self.resources[path]["metadata"]
+                if body["metadata"]["resourceVersion"] != meta["resourceVersion"]:
+                    self.status = 409
+                    return {}
+                meta["resourceVersion"] = str(int(meta["resourceVersion"]) + 1)
                 self.resources[path]["spec"].update(body["spec"])
                 return self.resources[path]
             if method == "DELETE":
@@ -409,6 +416,89 @@ class SetupTest(unittest.TestCase):
             self.assertNotIn("-test", path)
             if path.startswith(PREFIX):
                 self.assertTrue(obj["spec"]["paused"])
+
+    def test_lost_activation_response_pauses_both_rules_and_can_resume(self):
+        self.check_interrupted_activation(applied=True)
+
+    def test_ignored_activation_pauses_both_rules_and_can_resume(self):
+        self.check_interrupted_activation(applied=False)
+
+    def check_interrupted_activation(self, applied):
+        reply = self.cloud.reply
+
+        def interrupt(path, method, body):
+            if path == LATENCY and method == "PATCH" and not body["spec"]["paused"]:
+                if applied:
+                    reply(path, method, body)
+                    raise TimeoutError(CAP + EMAIL)
+                return self.cloud.resources[path]  # Acknowledged, but still paused.
+            return reply(path, method, body)
+
+        with patch.object(self.cloud, "reply", interrupt):
+            log = self.cli(["0", "APPLY", "NEW", "SEND", "VERIFIED", "ENABLE"], expected=1)
+        self.assertIn("Interrupted or invalid" if applied else "Readback mismatch", log)
+        rules = [self.cloud.resources[p]["spec"] for p in (AVAILABILITY, LATENCY)]
+        self.assertEqual([rule["paused"] for rule in rules], [True, True])
+        writes = [(p, body["spec"]["paused"]) for _, p, method, _, body in self.cloud.calls
+                  if method == "PATCH"]
+        expected = [(AVAILABILITY, False), (LATENCY, False)]
+        if applied:
+            expected.append((LATENCY, True))
+        self.assertEqual(writes, expected + [(AVAILABILITY, True)])
+        self.cli(["0", "APPLY", "RESUME", "SEND", "VERIFIED", "ENABLE"])
+        self.assertEqual([rule["paused"] for rule in rules], [False, False])
+
+    def test_activation_recovery_skips_changed_rule_and_still_pauses_other_rule(self):
+        for field, key, value in (("metadata", "uid", "replacement"), ("spec", "title", "Edited")):
+            with self.subTest(key=key):
+                cloud = FakeCloud()
+                reply = cloud.reply
+
+                def change_rule(path, method, body):
+                    result = reply(path, method, body)
+                    if path == LATENCY and method == "PATCH":
+                        result[field][key] = value
+                    return result
+
+                with patch.object(m, "HTTPSConnection", cloud.connection), patch.object(cloud, "reply", change_rule):
+                    log = self.cli(["0", "APPLY", "NEW", "SEND", "VERIFIED", "ENABLE"], expected=1)
+                self.assertIn("Readback mismatch", log)
+                self.assertIn("Inspect both production rules manually", log)
+                self.assertTrue(cloud.resources[AVAILABILITY]["spec"]["paused"])
+                self.assertEqual(sum(c[1:3] == (LATENCY, "PATCH") for c in cloud.calls), 1)
+
+    def test_recovery_verifies_pause_and_preserves_original_failure(self):
+        self.cloud.failure = ("PATCH", LATENCY, 409)
+        reply = self.cloud.reply
+
+        def ignore_pause(path, method, body):
+            if path == AVAILABILITY and method == "PATCH" and body["spec"]["paused"]:
+                return self.cloud.resources[path]
+            return reply(path, method, body)
+
+        with patch.object(self.cloud, "reply", ignore_pause):
+            log = self.cli(["0", "APPLY", "NEW", "SEND", "VERIFIED", "ENABLE"], expected=1)
+        self.assertIn("HTTP 409", log)
+        self.assertIn("Recovery incomplete", log)
+        self.assertIn("Inspect both production rules manually", log)
+
+    def test_conflicting_activation_does_not_undo_another_writer(self):
+        reply = self.cloud.reply
+
+        def race(path, method, body):
+            result = reply(path, method, body)
+            if path == LATENCY and method == "PATCH" and not body["spec"]["paused"]:
+                # A concurrent writer applied the same change first. Our PATCH was rejected.
+                self.cloud.status = 409
+            return result
+
+        with patch.object(self.cloud, "reply", race):
+            log = self.cli(["0", "APPLY", "NEW", "SEND", "VERIFIED", "ENABLE"], expected=1)
+        self.assertIn("HTTP 409", log)
+        self.assertIn("Inspect both production rules manually", log)
+        self.assertTrue(self.cloud.resources[AVAILABILITY]["spec"]["paused"])
+        self.assertFalse(self.cloud.resources[LATENCY]["spec"]["paused"])
+        self.assertEqual(sum(c[1:3] == (LATENCY, "PATCH") for c in self.cloud.calls), 1)
 
     def test_existing_proxy_avoids_registration_and_conflicts_abort(self):
         self.cloud.sources.append({"type": "synthetic-monitoring-datasource", "uid": "synthetics"})

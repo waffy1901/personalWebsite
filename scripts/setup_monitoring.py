@@ -32,6 +32,10 @@ class Stop(Exception):
     """Only fixed messages safe to show in a terminal belong here."""
 
 
+class PatchConflict(Stop):
+    """The server refused this update because of a concurrent change."""
+
+
 def require(condition, message="Unexpected or incomplete Grafana response."):
     if not condition:
         raise Stop(message)
@@ -83,6 +87,8 @@ class API:
         try:
             conn.request(method, self.prefix + path, body, headers)
             response = conn.getresponse()
+            if method == "PATCH" and response.status == 409:
+                raise PatchConflict("Grafana refused PATCH (HTTP 409). Inspect both production rules manually.")
             require(200 <= response.status < 300,
                     f"Grafana refused {method} (HTTP {response.status}). Check permissions and API support.")
             data = response.read(8_000_001)
@@ -432,26 +438,52 @@ class Resources:
         require(uid and saved["metadata"]["uid"] == uid, "Test resource changed. Inspect manually.")
         self.api(self.path(obj), "DELETE")
 
+    def set_paused(self, saved, paused):
+        version = saved["metadata"]["resourceVersion"]
+        require(isinstance(version, str) and version)
+        self.api(self.path(saved), "PATCH",
+                 {"metadata": {"resourceVersion": version}, "spec": {"paused": paused}},
+                 "application/merge-patch+json")
+
+    def restore_paused(self, rule, active):
+        saved = self.api(self.path(rule))
+        if matches(saved, rule):
+            return
+        require(matches(saved, active))
+        self.set_paused(saved, True)
+        self.verify(rule)
+
     def activate(self, rules):
-        # Use optimistic concurrency and compensate if the second update fails.
-        changed = []
+        attempted = []
         try:
             for rule in rules:
+                # Bind every readback to the paused rule verified before the delivery test.
+                original = self.current[RULE, rule["metadata"]["name"]]
+                uid = original["metadata"]["uid"]
+                require(isinstance(uid, str) and uid and original["spec"]["paused"] is True)
+                rule = {**rule, "metadata": {**rule["metadata"], "uid": uid}}
                 saved = self.verify(rule)
-                path = self.path(rule)
-                patch = {"metadata": {"resourceVersion": saved["metadata"]["resourceVersion"]},
-                         "spec": {"paused": False}}
-                self.api(path, "PATCH", patch, "application/merge-patch+json")
                 active = {**rule, "spec": {**rule["spec"], "paused": False}}
-                changed.append(active)
+                # A write can take effect even if the response never arrives.
+                attempted.append((rule, active))
+                try:
+                    self.set_paused(saved, False)
+                except PatchConflict:
+                    attempted.pop()  # Never undo a competing writer's change.
+                    raise
                 self.verify(active)
         except BaseException:
-            print("Activation interrupted. Check both production rules and pause if necessary.")
-            for active in reversed(changed):
-                version = self.verify(active)["metadata"]["resourceVersion"]
-                self.api(self.path(active), "PATCH",
-                         {"metadata": {"resourceVersion": version}, "spec": {"paused": True}},
-                         "application/merge-patch+json")
+            recovered = True
+            for rule, active in reversed(attempted):
+                try:
+                    self.restore_paused(rule, active)
+                except BaseException:
+                    recovered = False
+            if recovered:
+                print("Activation interrupted. Check both production rules and pause if necessary.")
+            else:
+                print("Recovery incomplete. Inspect both production rules manually before retrying.",
+                      file=sys.stderr)
             raise
 
 
