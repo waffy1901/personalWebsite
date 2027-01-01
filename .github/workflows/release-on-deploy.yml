@@ -312,7 +312,7 @@ jobs:
       - name: Run telemetry-safe production smoke tests
         env:
           PLAYWRIGHT_PRODUCTION_BASE_URL: https://waffy.dev
-        run: npm run test:e2e:production -- --workers=4 --fully-parallel
+        run: npm run test:e2e:production -- --workers=2 --fully-parallel
 
       - name: Upload browser failure evidence
         if: failure() || hashFiles('main/test-results/**/trace.zip') != ''

@@ -361,7 +361,7 @@ After the required checks pass, the release workflow waits for the corresponding
 Netlify production deployment, then blocks release creation on live route,
 security-header, CSP, and public-artifact validation. The non-blocking
 **Production browser smoke** job runs telemetry-safe Playwright checks after
-release creation with four workers, a 10-second navigation timeout and one
+release creation with two workers, a 10-second navigation timeout and one
 retry. It uploads failure evidence even when a retry passes and the first
 attempt left a trace. Consider making the job blocking after five consecutive
 production deployments pass without a retry-only success or another flaky
