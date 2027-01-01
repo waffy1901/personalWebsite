@@ -1,3 +1,4 @@
+const { setTimeout: delay } = require("node:timers/promises")
 const {
   expect,
   telemetryGuardMarker,
@@ -1341,19 +1342,32 @@ test("resume preview loads with real image dimensions", async ({ page, baseURL, 
 
 test("resume preview retains its PNG fallback when the source format is unsupported", async ({ page, baseURL, gotoInitial }) => {
   const monitor = monitorPage(page, baseURL)
-  await gotoInitial("/resume/", { waitUntil: "domcontentloaded" })
   const preview = page.getByRole("img", { name: "Preview of Waffy Ahmed's resume" })
+  // Simulate a slow image response on loopback so the preview can be visible
+  // before the WebP finishes loading.
+  if (useLocalPreview) {
+    await page.route("**/resume-preview*.webp", async (route) => {
+      await delay(150)
+      await route.fallback()
+    })
+  }
+  await gotoInitial("/resume/", { waitUntil: "domcontentloaded" })
   await expect(preview).toBeVisible()
-  // Exercise picture format selection; a failed WebP request does not trigger
-  // the browser's unsupported-format fallback behavior.
-  await preview.evaluate((image) => {
-    image.closest("picture").querySelector("source").type = "image/unsupported-test-format"
-  })
-  await expect.poll(() => preview.evaluate((image) => ({
+  const previewState = () => preview.evaluate((image) => ({
     source: image.currentSrc ? new URL(image.currentSrc).pathname : "",
     // Browsers density-correct natural dimensions after picture reselection.
     loaded: image.complete && image.naturalWidth > 0 && image.naturalHeight > 0,
-  }))).toEqual({ source: "/resume-preview.png", loaded: true })
+  }))
+
+  // Changing the source type while the WebP is in flight cancels its request.
+  await expect.poll(previewState).toEqual({
+    source: expect.stringMatching(/^\/resume-preview(?:-\d+)?\.webp$/),
+    loaded: true,
+  })
+  await preview.evaluate((image) => {
+    image.closest("picture").querySelector("source").type = "image/unsupported-test-format"
+  })
+  await expect.poll(previewState).toEqual({ source: "/resume-preview.png", loaded: true })
   await expectNoHorizontalOverflow(page)
   monitor.assertClean()
 })

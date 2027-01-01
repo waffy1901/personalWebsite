@@ -268,12 +268,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn('    needs: resolve_deploy', job_lines('release'))
         self.assertIn("    if: needs.resolve_deploy.outputs.deployed == 'true'", job_lines('release'))
 
-    def test_production_smoke_runs_four_workers_after_release(self):
+    def test_production_smoke_runs_two_workers_after_release(self):
         smoke = job_lines('production-browser-smoke')
         self.assertIn('    needs: release', smoke)
         self.assertIn('    continue-on-error: true', smoke)
         self.assertIn('        run: npx playwright install --with-deps --only-shell chromium', smoke)
-        self.assertIn('        run: npm run test:e2e:production -- --workers=4 --fully-parallel', smoke)
+        self.assertIn('        run: npm run test:e2e:production -- --workers=2 --fully-parallel', smoke)
         upload = smoke.index('      - name: Upload browser failure evidence')
         self.assertEqual(smoke[upload + 1],
                          "        if: failure() || hashFiles('main/test-results/**/trace.zip') != ''")
