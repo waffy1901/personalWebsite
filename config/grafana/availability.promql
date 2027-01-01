@@ -1,0 +1,33 @@
+# Sum the signed majority counts from two completed UTC rounds.
+# A repeated probe (even with different extra labels) loses its vote.
+sum_over_time(
+  (
+    (
+      count(
+        (last_over_time(probe_success{
+          job="waffy-home", instance="https://waffy.dev/", config_version="1",
+          probe=~"North Virginia|Frankfurt|Singapore"
+        }[2m] offset 1ms) == 0)
+        and on (probe)
+        (sum by (probe) (count_over_time(probe_success{
+          job="waffy-home", instance="https://waffy.dev/", config_version="1",
+          probe=~"North Virginia|Frankfurt|Singapore"
+        }[2m] offset 1ms)) == 1)
+      ) >= 2
+    )
+    or
+    -(
+      count(
+        (last_over_time(probe_success{
+          job="waffy-home", instance="https://waffy.dev/", config_version="1",
+          probe=~"North Virginia|Frankfurt|Singapore"
+        }[2m] offset 1ms) == 1)
+        and on (probe)
+        (sum by (probe) (count_over_time(probe_success{
+          job="waffy-home", instance="https://waffy.dev/", config_version="1",
+          probe=~"North Virginia|Frankfurt|Singapore"
+        }[2m] offset 1ms)) == 1)
+      ) >= 2
+    )
+  )[4m:2m] offset 30s
+) or vector(0)

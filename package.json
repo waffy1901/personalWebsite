@@ -29,6 +29,8 @@
     "test:performance:report": "npm --prefix main run test:performance:report --",
     "engineering:report": "python3 -B scripts/engineering_report.py",
     "test:engineering:report": "python3 -B scripts/test_engineering_report.py",
+    "monitoring:setup": "python3 -B scripts/setup_monitoring.py",
+    "test:monitoring": "python3 -B scripts/test_setup_monitoring.py",
     "links:inventory": "node scripts/check-external-links.mjs --inventory-only",
     "links:report": "node scripts/check-external-links.mjs",
     "test:links": "node --test scripts/check-external-links.node-test.mjs",
