@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+from datetime import datetime
 
 sys.dont_write_bytecode = True
 from check_netlify_deploy_state import (  # noqa: E402
@@ -37,14 +38,25 @@ def main():
     parser.add_argument("--expected-deploy", required=True)
     parser.add_argument("--require-published", action="store_true")
     parser.add_argument("--expected-url")
+    parser.add_argument("--require-created-at", action="store_true")
+    parser.add_argument("--expected-created-at")
     args = parser.parse_args()
     try:
-        result = classify_site(strict_json(sys.stdin), args.expected_commit,
+        site = strict_json(sys.stdin)
+        result = classify_site(site, args.expected_commit,
                                args.expected_site, args.expected_deploy)
         if args.require_published and result["decision"] != "published":
             raise ValueError("site no longer publishes the selected target deployment")
         if args.expected_url is not None and result["deploy_url"] != args.expected_url:
             raise ValueError("immutable deployment URL changed")
+        if result["decision"] == "published" and (args.require_created_at or args.expected_created_at is not None):
+            created = require_pattern(site["published_deploy"].get("created_at"),
+                                      r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z",
+                                      "deployment creation time")
+            datetime.fromisoformat(created[:-1].split(".")[0])
+            if args.expected_created_at is not None and created != args.expected_created_at:
+                raise ValueError("deployment creation time changed")
+            result["created_at"] = created
     except (ValueError, UnicodeError) as error:
         print(f"Invalid Netlify published deployment: {error}", file=sys.stderr)
         return 2

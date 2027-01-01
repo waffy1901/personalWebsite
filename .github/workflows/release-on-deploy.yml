@@ -79,6 +79,7 @@ jobs:
       deployed: ${{ steps.resolve.outputs.deployed }}
       deploy_url: ${{ steps.resolve.outputs.deploy_url }}
       deploy_id: ${{ steps.resolve.outputs.deploy_id }}
+      created_at: ${{ steps.resolve.outputs.created_at }}
 
     steps:
       - name: Check out repository
@@ -124,18 +125,20 @@ jobs:
                   -H "Authorization: Bearer ${NETLIFY_AUTH_TOKEN}" \
                   "https://api.netlify.com/api/v1/sites/${NETLIFY_SITE_ID}")"
                 if ! publication="$(printf '%s' "$site_json" | python3 scripts/check_netlify_published_deploy.py \
-                  --expected-commit "$EXPECTED_COMMIT" --expected-site "$NETLIFY_SITE_ID" --expected-deploy "$selected_id")"; then
+                  --expected-commit "$EXPECTED_COMMIT" --expected-site "$NETLIFY_SITE_ID" --expected-deploy "$selected_id" --require-created-at)"; then
                   echo "::error::Could not validate the Netlify published deployment."
                   exit 1
                 fi
                 published="$(printf '%s' "$publication" | python3 -c 'import json, sys; print(json.load(sys.stdin)["decision"])')"
                 if [ "$published" = "published" ]; then
                   deploy_url="$(printf '%s' "$publication" | python3 -c 'import json, sys; print(json.load(sys.stdin)["deploy_url"])')"
+                  created_at="$(printf '%s' "$publication" | python3 -c 'import json, sys; print(json.load(sys.stdin)["created_at"])')"
                   echo "Netlify publishes ${selected_id} for ${EXPECTED_COMMIT}: ${deploy_url}"
                   {
                     echo "deployed=true"
                     echo "deploy_url=${deploy_url}"
                     echo "deploy_id=${selected_id}"
+                    echo "created_at=${created_at}"
                   } >> "$GITHUB_OUTPUT"
                   exit 0
                 fi
@@ -231,6 +234,21 @@ jobs:
           printf '%s\n' "$legacy_headers" | grep -Eiq '^HTTP/[0-9.]+ 301'
           printf '%s\n' "$legacy_headers" | tr -d '\r' | grep -Fiq 'Location: https://waffy.dev/waffyAhmedResume.pdf'
 
+      - name: Check deployment release inventory
+        id: inventory
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        timeout-minutes: 3
+        env:
+          NETLIFY_DEPLOY_URL: ${{ needs.resolve_deploy.outputs.deploy_url }}
+          NETLIFY_CREATED_AT: ${{ needs.resolve_deploy.outputs.created_at }}
+          NETLIFY_DEPLOY_ID: ${{ needs.resolve_deploy.outputs.deploy_id }}
+        with:
+          retries: 0
+          result-encoding: string
+          script: |
+            const { prepare } = require('./scripts/deployment-release.cjs');
+            return await prepare({ github, context, core });
+
       - name: Recheck published deployment before release
         env:
           EXPECTED_COMMIT: ${{ github.sha }}
@@ -238,6 +256,7 @@ jobs:
           NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
           NETLIFY_DEPLOY_ID: ${{ needs.resolve_deploy.outputs.deploy_id }}
           NETLIFY_DEPLOY_URL: ${{ needs.resolve_deploy.outputs.deploy_url }}
+          NETLIFY_CREATED_AT: ${{ needs.resolve_deploy.outputs.created_at }}
         run: |
           set -euo pipefail
           site_json="$(curl -fsS --connect-timeout 5 --max-time 15 \
@@ -245,45 +264,22 @@ jobs:
             "https://api.netlify.com/api/v1/sites/${NETLIFY_SITE_ID}")"
           printf '%s' "$site_json" | python3 scripts/check_netlify_published_deploy.py \
             --expected-commit "$EXPECTED_COMMIT" --expected-site "$NETLIFY_SITE_ID" \
-            --expected-deploy "$NETLIFY_DEPLOY_ID" --expected-url "$NETLIFY_DEPLOY_URL" --require-published
+            --expected-deploy "$NETLIFY_DEPLOY_ID" --expected-url "$NETLIFY_DEPLOY_URL" \
+            --expected-created-at "$NETLIFY_CREATED_AT" --require-published
 
       - name: Create GitHub release
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        timeout-minutes: 3
         env:
           NETLIFY_DEPLOY_URL: ${{ needs.resolve_deploy.outputs.deploy_url }}
+          NETLIFY_CREATED_AT: ${{ needs.resolve_deploy.outputs.created_at }}
           NETLIFY_DEPLOY_ID: ${{ needs.resolve_deploy.outputs.deploy_id }}
+          RELEASE_PLAN: ${{ steps.inventory.outputs.result }}
         with:
+          retries: 0
           script: |
-            const shortSha = context.sha.slice(0, 7);
-            const timestamp = new Date()
-              .toISOString()
-              .replace(/[-:]/g, "")
-              .replace(/\.\d{3}Z$/, "Z");
-            const tagName = `deploy-${timestamp}-${shortSha}`;
-            const releaseName = `Deployment ${timestamp} (${shortSha})`;
-
-            const body = [
-              `Automated release for deployment commit ${context.sha}.`,
-              "",
-              `- Branch: ${context.ref.replace("refs/heads/", "")}`,
-              `- Workflow run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-              "- Site: https://waffy.dev",
-              `- Netlify deploy: ${process.env.NETLIFY_DEPLOY_URL}`,
-              `- Netlify deploy ID: ${process.env.NETLIFY_DEPLOY_ID}`,
-            ].join("\n");
-
-            await github.rest.repos.createRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              tag_name: tagName,
-              target_commitish: context.sha,
-              name: releaseName,
-              body,
-              draft: false,
-              prerelease: false,
-              make_latest: 'false',
-              generate_release_notes: true,
-            });
+            const { publish } = require('./scripts/deployment-release.cjs');
+            await publish({ github, context, core });
 
   production-browser-smoke:
     name: Production browser smoke
@@ -316,7 +312,7 @@ jobs:
       - name: Run telemetry-safe production smoke tests
         env:
           PLAYWRIGHT_PRODUCTION_BASE_URL: https://waffy.dev
-        run: npm run test:e2e:production -- --workers=4 --fully-parallel
+        run: npm run test:e2e:production -- --workers=2 --fully-parallel
 
       - name: Upload browser failure evidence
         if: failure() || hashFiles('main/test-results/**/trace.zip') != ''

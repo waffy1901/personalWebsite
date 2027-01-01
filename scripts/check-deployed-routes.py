@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import random
 import re
 import shlex
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from functools import partial
 from html.parser import HTMLParser
 from pathlib import Path
@@ -218,7 +221,7 @@ def normalize_site_url(raw_url):
     parsed = urlsplit(raw_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("--site-url must be an absolute HTTP or HTTPS URL.")
-    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+    if parsed.username is not None or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
         raise ValueError("--site-url must contain only the site origin.")
     return f"{parsed.scheme}://{parsed.netloc}"
 
@@ -231,82 +234,119 @@ def normalize_route_path(path):
     return "/" if path == "/" else path.rstrip("/")
 
 
-def fetch(url, timeout, retries, retry_delay, *, follow=False, head=False):
+# DNS/connect, HTTP/2, partial transfer, timeout, empty reply, send/receive.
+TRANSIENT_CURL = {5, 6, 7, 16, 18, 28, 52, 55, 56, 92}
+TRANSIENT_HTTP = {408, 429, 500, 502, 503, 504}
+
+
+def retry_after_seconds(header):
+    if not header:
+        return 0
+    if re.fullmatch(r"[0-9]+", header):
+        return float(header)
+    try:
+        return max(0, parsedate_to_datetime(header).timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+def fetch(url, timeout, retries, retry_delay, *, follow=False, head=False, diagnostics=None):
     default_head = head and timeout is None and retries is None and retry_delay is None
     if timeout is None:
         timeout = 5 if head else 30
     if retries is None:
         retries = 2 if head else 3
-    if retry_delay is None:
-        retry_delay = 1 if head else 5
+    delay_cap = (1 if head else 5) if retry_delay is None else retry_delay
+    if timeout <= 0 or retries < 0 or delay_cap < 0:
+        raise ValueError("Timeout must be positive and retries and delay nonnegative.")
 
+    # Disable curlrc and internal retries. Each attempt owns a new connection
+    # pool, response buffer and timeout, including when following redirects.
     command = [
-        "curl",
-        "--silent",
-        "--show-error",
-        "--path-as-is",
-        "--retry",
-        str(retries),
-        "--retry-delay",
-        str(retry_delay),
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        str(timeout),
-        "--max-redirs",
-        "10",
+        "curl", "--disable", "--silent", "--path-as-is",
+        "--connect-timeout", "10", "--max-time", str(timeout), "--max-redirs", "10",
     ]
     if follow:
         command.append("--location")
     if head:
         command.append("--head")
-    if default_head:
-        # Allow the last attempt to start just after 12s, but cap long Retry-After waits.
-        command.extend(["--retry-max-time", "13"])
+    command.extend([
+        "--write-out",
+        f"\n{CURL_MARKER}%{{http_code}}\t%{{url_effective}}\t%{{redirect_url}}"
+        "\t%{time_namelookup}\t%{time_connect}\t%{time_appconnect}"
+        "\t%{time_starttransfer}\t%{time_total}\t%{http_version}\t%{num_connects}"
+        "\t%header{retry-after}",
+        url,
+    ])
 
-    command.extend(
-        [
-            "--write-out",
-            f"\n{CURL_MARKER}%{{http_code}}\t%{{url_effective}}\t%{{redirect_url}}"
-            "\t%{time_namelookup}\t%{time_connect}\t%{time_appconnect}"
-            "\t%{time_starttransfer}\t%{time_total}",
-            url,
-        ]
-    )
-    result = subprocess.run(
-        command,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    body, marker, metadata = result.stdout.rpartition(f"\n{CURL_MARKER}")
-    fields = metadata.split("\t") if marker else []
-    if result.returncode != 0:
-        method = "HEAD" if head else "GET"
-        detail = re.sub(r"https?://\S+", "<url>", result.stderr.strip(), flags=re.I)
-        detail = detail or f"curl exit {result.returncode}"
-        error = f"Could not fetch {method} {urlsplit(url).path}: {detail}"
-        # curl writes final-attempt timings even on timeouts. Never log response data.
-        if (
-            len(fields) == 8
-            and re.fullmatch(r"[0-9]{3}", fields[0])
-            and all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", t) for t in fields[3:])
-        ):
-            dns, connect, tls, first_byte, total = fields[3:]
-            error += (
-                f" (last attempt: HTTP {fields[0]}, dns={dns}s connect={connect}s "
-                f"tls={tls}s first_byte={first_byte}s total={total}s)"
+    request = f"{'HEAD' if head else 'GET'} {urlsplit(url).path}"
+    attempts = retries + 1
+    start = time.monotonic()
+    deadline = start + attempts * timeout + retries * delay_cap
+    retry_deadline = start + 13 if default_head else deadline
+    records = []
+    for attempt in range(1, attempts + 1):
+        now = time.monotonic()
+        if now >= retry_deadline:
+            records.append("request deadline reached")
+            break
+        try:
+            result = subprocess.run(
+                command, check=False, capture_output=True, timeout=deadline - now,
             )
-        raise RuntimeError(error)
+        except subprocess.TimeoutExpired:
+            records.append(f"attempt {attempt}/{attempts} exceeded request deadline")
+            break
 
-    if not marker:
-        raise RuntimeError(f"Could not parse curl response for {url}.")
-    if len(fields) != 8:
-        raise RuntimeError(f"Could not parse curl metadata for {url}.")
+        # A failed transfer can end halfway through a UTF-8 sequence.
+        body, marker, metadata = result.stdout.rpartition(f"\n{CURL_MARKER}".encode())
+        fields = metadata.decode("utf-8", errors="replace").split("\t", 10) if marker else []
+        code = result.returncode
+        detail = f"attempt {attempt}/{attempts} curl exit {code}"
+        status = None
+        retry_after = 0
+        if (len(fields) == 11 and re.fullmatch(r"[0-9]{3}", fields[0])
+                and all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", t) for t in fields[3:10])):
+            status = int(fields[0])
+            dns, connect, tls, first_byte, total, protocol, connections = fields[3:10]
+            detail += (
+                f" HTTP {fields[0]} protocol={protocol} new_connections={connections}"
+                f" dns={dns}s connect={connect}s tls={tls}s first_byte={first_byte}s total={total}s"
+            )
+            if status in TRANSIENT_HTTP:
+                retry_after = retry_after_seconds(fields[10])
+        records.append(detail)
 
-    raw_status, effective_url, redirect_url = fields[:3]
-    return CurlResponse(int(raw_status), effective_url, redirect_url, body)
+        if code:
+            if code not in TRANSIENT_CURL:
+                break
+        elif not status:
+            records.append("invalid curl metadata")
+            break
+        elif status not in TRANSIENT_HTTP:
+            try:
+                response = CurlResponse(status, fields[1], fields[2], body.decode("utf-8"))
+            except UnicodeDecodeError:
+                records.append("invalid UTF-8 response")
+                break
+            if attempt > 1 and diagnostics is not None:
+                diagnostics.append(f"{request}: " + "; ".join(records))
+            return response
+
+        if attempt == attempts:
+            break
+        # Respect an explicit fixed delay. Otherwise stagger concurrent workers.
+        delay = delay_cap
+        if retry_delay is None:
+            delay = random.uniform(0.5, 1) * min(delay_cap, 2 ** (attempt - 1))
+        delay = max(delay, retry_after)
+        if delay >= retry_deadline - time.monotonic():
+            records.append("retry delay exceeds request deadline")
+            break
+        if delay:
+            time.sleep(delay)
+
+    raise RuntimeError(f"Could not fetch {request}: " + "; ".join(records))
 
 
 def parse_metadata(html):
@@ -337,7 +377,7 @@ def validate_route_inventory(canonical_routes, route_metadata):
     return failures
 
 
-def validate_shell_metadata(location, metadata, expected, failures):
+def validate_shell_metadata(location, metadata, expected, failures, *, offline=False):
     exact_values = (
         ("title", metadata.titles, expected.title),
         ("description", metadata.descriptions, expected.description),
@@ -359,9 +399,10 @@ def validate_shell_metadata(location, metadata, expected, failures):
 
     for label, actual_values, expected_value in exact_values:
         if actual_values != [expected_value]:
+            actual = repr(actual_values or "<missing>") if offline else f"{len(actual_values)} value(s)"
             failures.append(
                 f"{location} {label} mismatch: expected exactly "
-                f"{[expected_value]!r}, got {actual_values or '<missing>'!r}."
+                f"{[expected_value]!r}, got {actual}."
             )
 
 
@@ -381,7 +422,7 @@ def check_built_routes(dist_dir, route_metadata):
             )
             continue
 
-        validate_shell_metadata(route, parse_metadata(html), expected, failures)
+        validate_shell_metadata(route, parse_metadata(html), expected, failures, offline=True)
 
     return failures
 
@@ -392,6 +433,7 @@ def check_shell(
     expected_metadata,
     args,
     failures,
+    diagnostics=None,
     *,
     expected_effective_path=None,
     follow=False,
@@ -407,6 +449,7 @@ def check_shell(
             args.timeout,
             args.retries,
             args.retry_delay,
+            diagnostics=diagnostics,
             follow=follow,
         )
     except RuntimeError as error:
@@ -418,15 +461,14 @@ def check_shell(
         return
     if response.effective_url != expected_effective:
         failures.append(
-            f"{request_url} final URL mismatch: expected {expected_effective!r}, "
-            f"got {response.effective_url!r}."
+            f"{request_url} final URL mismatch: expected {expected_effective!r}."
         )
 
     metadata = parse_metadata(response.body)
     validate_shell_metadata(request_url, metadata, expected_metadata, failures)
 
 
-def check_canonical_route(origin, route, expected_metadata, args, failures):
+def check_canonical_route(origin, route, expected_metadata, args, failures, diagnostics=None):
     slashless_url = site_url(origin, route)
     trailing_path = f"{route}/"
     expected_redirect = site_url(origin, trailing_path)
@@ -437,6 +479,7 @@ def check_canonical_route(origin, route, expected_metadata, args, failures):
             args.timeout,
             args.retries,
             args.retry_delay,
+            diagnostics=diagnostics,
             head=True,
         )
     except RuntimeError as error:
@@ -447,14 +490,13 @@ def check_canonical_route(origin, route, expected_metadata, args, failures):
         failures.append(f"Expected HTTP 301 from {slashless_url}, got {response.status}.")
     if response.redirect_url != expected_redirect:
         failures.append(
-            f"{slashless_url} redirect mismatch: expected {expected_redirect!r}, "
-            f"got {response.redirect_url or '<missing>'!r}."
+            f"{slashless_url} redirect mismatch: expected {expected_redirect!r}."
         )
 
-    check_shell(origin, trailing_path, expected_metadata, args, failures)
+    check_shell(origin, trailing_path, expected_metadata, args, failures, diagnostics)
 
 
-def check_legacy_redirect(origin, rule, route_metadata, args, failures):
+def check_legacy_redirect(origin, rule, route_metadata, args, failures, diagnostics=None):
     source_url = site_url(origin, rule.source)
     expected_redirect = site_url(origin, rule.destination)
     metadata_path = normalize_route_path(rule.destination)
@@ -465,6 +507,7 @@ def check_legacy_redirect(origin, rule, route_metadata, args, failures):
             args.timeout,
             args.retries,
             args.retry_delay,
+            diagnostics=diagnostics,
             head=True,
         )
     except RuntimeError as error:
@@ -477,8 +520,7 @@ def check_legacy_redirect(origin, rule, route_metadata, args, failures):
         )
     if response.redirect_url != expected_redirect:
         failures.append(
-            f"{source_url} redirect mismatch: expected {expected_redirect!r}, "
-            f"got {response.redirect_url or '<missing>'!r}."
+            f"{source_url} redirect mismatch: expected {expected_redirect!r}."
         )
 
     if metadata_path in route_metadata:
@@ -488,12 +530,13 @@ def check_legacy_redirect(origin, rule, route_metadata, args, failures):
             route_metadata[metadata_path],
             args,
             failures,
+            diagnostics,
             expected_effective_path=rule.destination,
             follow=True,
         )
 
 
-def check_unknown_route(origin, args, failures):
+def check_unknown_route(origin, args, failures, diagnostics=None):
     unknown_url = site_url(origin, UNKNOWN_ROUTE)
 
     try:
@@ -502,6 +545,7 @@ def check_unknown_route(origin, args, failures):
             args.timeout,
             args.retries,
             args.retry_delay,
+            diagnostics=diagnostics,
         )
     except RuntimeError as error:
         failures.append(str(error))
@@ -519,14 +563,15 @@ def check_unknown_route(origin, args, failures):
         )
     if "page not found" not in metadata.title.lower():
         failures.append(
-            f"{unknown_url} must serve the dedicated 404 shell; got title {metadata.title!r}."
+            f"{unknown_url} must serve the dedicated 404 shell."
         )
 
 
 def collect_failures(check):
     failures = []
-    check(failures)
-    return failures
+    diagnostics = []
+    check(failures, diagnostics)
+    return failures, diagnostics
 
 
 def report_failures(mode, failures):
@@ -561,8 +606,15 @@ def main():
     )
     parser.add_argument("--timeout", type=int, help="Seconds per attempt (HEAD 5, GET 30).")
     parser.add_argument("--retries", type=int, help="Retries per request (HEAD 2, GET 3).")
-    parser.add_argument("--retry-delay", type=int, help="Seconds between retries (HEAD 1, GET 5).")
+    parser.add_argument("--retry-delay", type=int, help=(
+        "Fixed seconds between retries instead of jittered backoff (HEAD cap 1, GET cap 5). "
+        "Retry-After can extend waits within the request deadline."
+    ))
     args = parser.parse_args()
+    if args.timeout is not None and args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    if (args.retries or 0) < 0 or (args.retry_delay or 0) < 0:
+        parser.error("--retries and --retry-delay must be nonnegative")
 
     repo_root = Path(args.repo).resolve()
     try:
@@ -605,7 +657,9 @@ def main():
 
     # Keep each redirect and its shell together. map yields results in input order.
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for route_failures in pool.map(collect_failures, checks):
+        for route_failures, diagnostics in pool.map(collect_failures, checks):
+            for record in diagnostics:
+                print(record)
             failures.extend(route_failures)
 
     if failures:

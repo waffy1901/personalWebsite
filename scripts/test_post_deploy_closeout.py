@@ -237,6 +237,17 @@ class CloseoutTests(unittest.TestCase):
                     self.api.jobs[job]["steps"][0]["conclusion"] = result
                     self.assert_pending_without_writes()
 
+    def test_inventory_required_and_reused_release_cannot_prove_this_attempt(self):
+        steps = self.api.jobs[2]["steps"]
+        inventory = next(step for step in steps if step["name"] == "Check deployment release inventory")
+        inventory["conclusion"] = "skipped"
+        self.assert_pending_without_writes()
+
+        self.api = FakeAPI()
+        write = next(step for step in self.api.jobs[2]["steps"] if step["name"] == "Create GitHub release")
+        write["started_at"] = "2026-11-05T01:10:01Z"
+        self.assert_pending_without_writes()
+
     def test_green_workflow_skipped_deploy(self):
         self.api.jobs[2]["conclusion"] = "skipped"
         self.assert_pending_without_writes()

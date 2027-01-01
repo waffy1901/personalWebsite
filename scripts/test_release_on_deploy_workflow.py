@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from test_netlify_published_deploy import (  # noqa: E402
-    COMMIT, DEPLOY, OTHER, SITE, URL, deployment, site,
+    COMMIT, CREATED, DEPLOY, OTHER, SITE, URL, deployment, site,
 )
 from check_netlify_deploy_state import NO_CONTENT_CHANGE_ERROR_MESSAGE  # noqa: E402
 
@@ -53,6 +53,7 @@ def extract(step, key='run'):
 
 RESOLVER = extract('Resolve Netlify production deploy')
 GUARD = extract('Recheck published deployment before release')
+INVENTORY = extract('Check deployment release inventory', 'script')
 RELEASE = extract('Create GitHub release', 'script')
 
 # Fake curl refuses all unknown URLs, enforces API timeouts, and repeats the
@@ -104,7 +105,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
                            'FIXTURE_ROOT': str(root), 'GITHUB_OUTPUT': str(root / 'output'),
                            'PYTHONDONTWRITEBYTECODE': '1', 'EXPECTED_COMMIT': COMMIT,
                            'NETLIFY_SITE_ID': SITE, 'NETLIFY_AUTH_TOKEN': TOKEN,
-                           'NETLIFY_DEPLOY_ID': DEPLOY, 'NETLIFY_DEPLOY_URL': URL,
+                           'NETLIFY_DEPLOY_ID': DEPLOY, 'NETLIFY_DEPLOY_URL': URL, 'NETLIFY_CREATED_AT': CREATED,
                            **(overrides or {})}
             result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script],
                                     cwd=ROOT, env=environment, capture_output=True,
@@ -133,9 +134,18 @@ class ReleaseWorkflowTest(unittest.TestCase):
     def test_exact_published_target_succeeds_with_immutable_outputs(self):
         process, output, requests, sleeps = self.resolve()
         self.assertEqual(process.returncode, 0, process.stderr)
-        self.assertEqual(output, f'deployed=true\ndeploy_url={URL}\ndeploy_id={DEPLOY}\n')
+        self.assertEqual(output, f'deployed=true\ndeploy_url={URL}\ndeploy_id={DEPLOY}\ncreated_at={CREATED}\n')
         self.assertEqual(requests, [LIST_ENDPOINT, SITE_ENDPOINT])
         self.assertEqual(sleeps, [])
+
+    def test_creation_timestamp_is_validated_and_bound_to_the_final_guard(self):
+        for value in (None, 12, '', '2026-02-30T00:00:00Z', CREATED + '\ndeployed=false'):
+            with self.subTest(value=value):
+                response = site(published_deploy=deployment(created_at=value))
+                self.assert_failed_without_outputs(self.resolve(published=[response]))
+                self.assert_failed_without_outputs(self.guard(response))
+        changed = site(published_deploy=deployment(created_at='2026-10-09T23:54:32.999Z'))
+        self.assert_failed_without_outputs(self.guard(changed))
 
     def test_ready_target_alone_times_out_for_different_id_even_same_sha(self):
         for fields in ({'id': OTHER}, {'id': OTHER, 'commit_ref': 'b' * 40}):
@@ -258,12 +268,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn('    needs: resolve_deploy', job_lines('release'))
         self.assertIn("    if: needs.resolve_deploy.outputs.deployed == 'true'", job_lines('release'))
 
-    def test_production_smoke_runs_four_workers_after_release(self):
+    def test_production_smoke_runs_two_workers_after_release(self):
         smoke = job_lines('production-browser-smoke')
         self.assertIn('    needs: release', smoke)
         self.assertIn('    continue-on-error: true', smoke)
         self.assertIn('        run: npx playwright install --with-deps --only-shell chromium', smoke)
-        self.assertIn('        run: npm run test:e2e:production -- --workers=4 --fully-parallel', smoke)
+        self.assertIn('        run: npm run test:e2e:production -- --workers=2 --fully-parallel', smoke)
         upload = smoke.index('      - name: Upload browser failure evidence')
         self.assertEqual(smoke[upload + 1],
                          "        if: failure() || hashFiles('main/test-results/**/trace.zip') != ''")
@@ -281,24 +291,25 @@ class ReleaseWorkflowTest(unittest.TestCase):
                      'Validate deployed artifacts', 'Validate legacy Netlify domain redirect'):
             self.assertIn(step, steps)
         self.assertIn('deploy_id: ${{ steps.resolve.outputs.deploy_id }}', source)
-        for variable, output in (('NETLIFY_DEPLOY_URL', 'deploy_url'), ('NETLIFY_DEPLOY_ID', 'deploy_id')):
-            self.assertEqual(source.count(f'{variable}: ${{{{ needs.resolve_deploy.outputs.{output} }}}}'), 2)
+        self.assertEqual(steps[steps.index('Create GitHub release') - 2], 'Check deployment release inventory')
+        self.assertIn('RELEASE_PLAN: ${{ steps.inventory.outputs.result }}', source)
+        self.assertIn('created_at: ${{ steps.resolve.outputs.created_at }}', source)
+        for variable, output in (('NETLIFY_DEPLOY_URL', 'deploy_url'), ('NETLIFY_DEPLOY_ID', 'deploy_id'),
+                                 ('NETLIFY_CREATED_AT', 'created_at')):
+            self.assertEqual(source.count(f'{variable}: ${{{{ needs.resolve_deploy.outputs.{output} }}}}'), 3)
 
-    def create_release(self, deploy_url=URL, deploy_id=DEPLOY):
-        harness = r'''
-const fs = require('node:fs');
-const source = fs.readFileSync(0, 'utf8');
-const context = { sha: process.env.EXPECTED_COMMIT, ref: 'refs/heads/main',
-  serverUrl: 'https://github.com', repo: {owner: 'waffy1901', repo: 'personalWebsite'}, runId: 42 };
-const github = {rest: {repos: {createRelease: async (args) => process.stdout.write(JSON.stringify(args))}}};
-new Function('github', 'context', `return (async () => {${source}})();`)(github, context)
-  .catch((error) => {console.error(error); process.exitCode = 1;});
-'''
-        result = subprocess.run(['node', '-e', harness], input=RELEASE, capture_output=True,
-                                text=True, check=False, env={**os.environ, 'EXPECTED_COMMIT': COMMIT,
-                                'NETLIFY_DEPLOY_ID': deploy_id, 'NETLIFY_DEPLOY_URL': deploy_url})
+    def create_release(self, deploy_url=URL, deploy_id=DEPLOY, created_at=CREATED, *, scenarios=False):
+        result = subprocess.run(
+            ['node', 'scripts/test_deployment_release.cjs'], cwd=ROOT,
+            input=json.dumps({'inventory': INVENTORY, 'release': RELEASE, 'scenarios': scenarios}),
+            capture_output=True, text=True, check=False,
+            env={**os.environ, 'EXPECTED_COMMIT': COMMIT, 'NETLIFY_DEPLOY_ID': deploy_id,
+                 'NETLIFY_DEPLOY_URL': deploy_url, 'NETLIFY_CREATED_AT': created_at})
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_publication_reconciliation_scenarios(self):
+        self.assertEqual(self.create_release(scenarios=True)['tag_name'], 'deploy-20261009T235432Z-aaaaaaa')
 
     def test_actual_release_script_records_id_and_immutable_url(self):
         release = self.create_release()
@@ -323,11 +334,12 @@ new Function('github', 'context', `return (async () => {${source}})();`)(github,
         process, output, _, _ = self.resolve(published=[capture], attempts=[[attempt]])
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         outputs = dict(line.split('=', 1) for line in output.splitlines())
-        self.assertEqual(outputs, {'deployed': 'true', 'deploy_id': DEPLOY, 'deploy_url': URL})
+        self.assertEqual(outputs, {'deployed': 'true', 'deploy_id': DEPLOY, 'deploy_url': URL, 'created_at': CREATED})
         final, _, _, _ = self.guard(capture, overrides={
-            'NETLIFY_DEPLOY_URL': outputs['deploy_url'], 'NETLIFY_DEPLOY_ID': outputs['deploy_id']})
+            'NETLIFY_DEPLOY_URL': outputs['deploy_url'], 'NETLIFY_DEPLOY_ID': outputs['deploy_id'],
+            'NETLIFY_CREATED_AT': outputs['created_at']})
         self.assertEqual(final.returncode, 0, final.stdout + final.stderr)
-        release = self.create_release(outputs['deploy_url'], outputs['deploy_id'])
+        release = self.create_release(outputs['deploy_url'], outputs['deploy_id'], outputs['created_at'])
         repository = 'waffy1901/personalWebsite'
         release['html_url'] = f"https://github.com/{repository}/releases/tag/{release['tag_name']}"
         return {'target_sha': COMMIT, 'site_id': SITE,
