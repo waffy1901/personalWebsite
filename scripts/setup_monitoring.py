@@ -161,12 +161,20 @@ def admin(cloud, stack):
     account = cloud(path, "POST", {"name": name, "role": "Admin"})
     require(account["name"] == name)
     path += "/" + str(number(account["id"]))
+    completed = False
     try:
         token = cloud(path + "/tokens", "POST", {"name": name, "secondsToLive": 3600})
         yield API(stack["slug"] + ".grafana.net", token["key"])
+        completed = True
     finally:
         print("Removing temporary stack service account.")
-        cloud(path, "DELETE")
+        try:
+            cloud(path, "DELETE")
+        except BaseException:
+            print("Cleanup failed. Check and remove the temporary admin service account manually.",
+                  file=sys.stderr)
+            if completed:  # Otherwise preserve the original token or provisioning failure.
+                raise
 
 
 @contextmanager

@@ -482,6 +482,32 @@ class SetupTest(unittest.TestCase):
         self.assertIn("Recovery incomplete", log)
         self.assertIn("Inspect both production rules manually", log)
 
+    def test_admin_cleanup_failure_preserves_activation_conflict(self):
+        self.cloud.failure = ("PATCH", LATENCY, 409)
+        reply = self.cloud.reply
+
+        def fail_cleanup(path, method, body):
+            if path == ADMIN + "/10" and method == "DELETE":
+                self.cloud.status = 503
+                return {"error": CAP + EMAIL}
+            return reply(path, method, body)
+
+        with patch.object(self.cloud, "reply", fail_cleanup):
+            log = self.cli(["0", "APPLY", "NEW", "SEND", "VERIFIED", "ENABLE"], expected=1)
+        self.assertIn("Grafana refused PATCH (HTTP 409)", log)
+        self.assertIn("Inspect both production rules manually", log)
+        self.assertIn("Check and remove the temporary admin service account manually", log)
+        self.assertEqual(sum(c[1:3] == (ADMIN + "/10", "DELETE") for c in self.cloud.calls), 1)
+        self.assertTrue(self.cloud.resources[AVAILABILITY]["spec"]["paused"])
+        self.assertEqual(sum(c[1:3] == (LATENCY, "PATCH") for c in self.cloud.calls), 1)
+
+    def test_admin_cleanup_failure_alone_fails_setup(self):
+        self.cloud.failure = ("DELETE", ADMIN + "/10", 503)
+        log = self.cli(["0", "APPLY", "NEW", ""], expected=1)
+        self.assertIn("Grafana refused DELETE (HTTP 503)", log)
+        self.assertIn("Check and remove the temporary admin service account manually", log)
+        self.assertEqual(sum(c[1:3] == (ADMIN + "/10", "DELETE") for c in self.cloud.calls), 1)
+
     def test_conflicting_activation_does_not_undo_another_writer(self):
         reply = self.cloud.reply
 
