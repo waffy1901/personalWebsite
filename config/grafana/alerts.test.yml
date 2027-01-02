@@ -1,0 +1,358 @@
+# Test the exact instant queries pasted into Grafana. See docs/monitoring.md.
+# Inputs begin at 00:00:00 UTC. Each expected value has one empty label set.
+evaluation_interval: 30s
+tests:
+  - name: Healthy baseline and a single 5s spike in fifteen successes
+    interval: 2m
+    input_series:
+      - series: &us 'probe_success{job="waffy-home",instance="https://waffy.dev/",config_version="1",probe="North Virginia"}'
+        values: '1x4'
+      - series: &eu 'probe_success{job="waffy-home",instance="https://waffy.dev/",config_version="1",probe="Frankfurt"}'
+        values: '1x4'
+      - series: &ap 'probe_success{job="waffy-home",instance="https://waffy.dev/",config_version="1",probe="Singapore"}'
+        values: '1x4'
+      - series: &us_time 'probe_duration_seconds{job="waffy-home",instance="https://waffy.dev/",config_version="1",probe="North Virginia"}'
+        values: '0.5x4'
+      - series: &eu_time 'probe_duration_seconds{job="waffy-home",instance="https://waffy.dev/",config_version="1",probe="Frankfurt"}'
+        values: '0.5x4'
+      - series: &ap_time 'probe_duration_seconds{job="waffy-home",instance="https://waffy.dev/",config_version="1",probe="Singapore"}'
+        values: '0.5x3 5'
+    promql_expr_test:
+      - expr: &availability |
+          # Sum the signed majority counts from two completed UTC rounds.
+          # A repeated probe (even with different extra labels) loses its vote.
+          sum_over_time(
+            (
+              (
+                count(
+                  (last_over_time(probe_success{
+                    job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                    probe=~"North Virginia|Frankfurt|Singapore"
+                  }[2m] offset 1ms) == 0)
+                  and on (probe)
+                  (sum by (probe) (count_over_time(probe_success{
+                    job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                    probe=~"North Virginia|Frankfurt|Singapore"
+                  }[2m] offset 1ms)) == 1)
+                ) >= 2
+              )
+              or
+              -(
+                count(
+                  (last_over_time(probe_success{
+                    job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                    probe=~"North Virginia|Frankfurt|Singapore"
+                  }[2m] offset 1ms) == 1)
+                  and on (probe)
+                  (sum by (probe) (count_over_time(probe_success{
+                    job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                    probe=~"North Virginia|Frankfurt|Singapore"
+                  }[2m] offset 1ms)) == 1)
+                ) >= 2
+              )
+            )[4m:2m] offset 30s
+          ) or vector(0)
+        eval_time: 10m30s
+        exp_samples: [{labels: '{}', value: -6}]
+      - expr: &latency |
+          # Weight each successful execution equally across five completed UTC rounds.
+          (
+            sum_over_time(
+              (
+                sum(
+                  last_over_time(probe_duration_seconds{
+                    job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                    probe=~"North Virginia|Frankfurt|Singapore"
+                  }[2m] offset 1ms)
+                  and on (probe)
+                  (last_over_time(probe_success{
+                    job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                    probe=~"North Virginia|Frankfurt|Singapore"
+                  }[2m] offset 1ms) == 1)
+                )
+              )[10m:2m] offset 30s
+            )
+            /
+            sum_over_time(
+              (
+                count(last_over_time(probe_success{
+                  job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                  probe=~"North Virginia|Frankfurt|Singapore"
+                }[2m] offset 1ms) == 1)
+              )[10m:2m] offset 30s
+            )
+          )
+          # Require fresh successes from at least two probes in the latest round.
+          and
+          (
+            last_over_time(
+              (
+                count(last_over_time(probe_success{
+                  job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                  probe=~"North Virginia|Frankfurt|Singapore"
+                }[2m] offset 1ms) == 1)
+                or vector(0)
+              )[2m:2m] offset 30s
+            ) >= 2
+          )
+          # In every round, distinct valid probes must account for every outcome.
+          # Failures need no duration. Successes need the same execution timestamp.
+          and
+          (
+            count_over_time(
+              (
+                count(
+                  max by (probe) (last_over_time(probe_success{
+                    job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                    probe=~"North Virginia|Frankfurt|Singapore"
+                  }[2m] offset 1ms) == 0)
+                  or
+                  (
+                    max by (probe) (last_over_time(probe_success{
+                      job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                      probe=~"North Virginia|Frankfurt|Singapore"
+                    }[2m] offset 1ms) == 1)
+                    and
+                    (
+                      (max by (probe) (timestamp(probe_success{
+                        job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                        probe=~"North Virginia|Frankfurt|Singapore"
+                      } offset 1ms)) >= time() - 120)
+                      ==
+                      max by (probe) (timestamp(probe_duration_seconds{
+                        job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                        probe=~"North Virginia|Frankfurt|Singapore"
+                      } offset 1ms))
+                    )
+                    and
+                    ((max by (probe) (last_over_time(probe_duration_seconds{
+                      job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                      probe=~"North Virginia|Frankfurt|Singapore"
+                    }[2m] offset 1ms)) >= 0) < +Inf)
+                  )
+                )
+                # Count raw outcomes plus any durations whose outcome is missing.
+                == sum(
+                  count_over_time(probe_success{
+                    job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                    probe=~"North Virginia|Frankfurt|Singapore"
+                  }[2m] offset 1ms)
+                  or on (probe)
+                  count_over_time(probe_duration_seconds{
+                    job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                    probe=~"North Virginia|Frankfurt|Singapore"
+                  }[2m] offset 1ms)
+                )
+                unless on () (sum by (probe) (count_over_time(probe_duration_seconds{
+                  job="waffy-home", instance="https://waffy.dev/", config_version="1",
+                  probe=~"North Virginia|Frankfurt|Singapore"
+                }[2m] offset 1ms)) > 1)
+              )[10m:2m] offset 30s
+            ) == 5
+          )
+        eval_time: 10m30s
+        exp_samples: [{labels: '{}', value: 0.8}]
+      - {expr: *latency, eval_time: 10m29s, exp_samples: []}
+      - {expr: *latency, eval_time: 12m29s, exp_samples: [{labels: '{}', value: 0.8}]}
+      - {expr: *latency, eval_time: 12m30s, exp_samples: []}
+
+  - name: One failed region, one bad round, a changing failed pair, then recovery
+    interval: 2m
+    input_series:
+      - {series: *us, values: '0 0 0 1 1 1'}
+      - {series: *eu, values: '1 1 0 0 1 1'}
+      - {series: *ap, values: '1 1 1 0 0 1'}
+    promql_expr_test:
+      - {expr: *availability, eval_time: 4m30s, exp_samples: [{labels: '{}', value: -4}]}
+      - {expr: *availability, eval_time: 6m30s, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *availability, eval_time: 8m29s, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *availability, eval_time: 8m30s, exp_samples: [{labels: '{}', value: 4}]}
+      - {expr: *availability, eval_time: 10m30s, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *availability, eval_time: 12m30s, exp_samples: [{labels: '{}', value: -5}]}
+
+  - name: Two votes suffice, stale and missing rounds break a streak in either direction
+    interval: 2m
+    input_series:
+      - {series: *us, values: '0 0 stale 0 _ _ 1 1'}
+      - {series: *eu, values: '0 0 _ 0 _ _ 1 1'}
+    promql_expr_test:
+      - {expr: *availability, eval_time: 2m30s, exp_samples: [{labels: '{}', value: 2}]}
+      - {expr: *availability, eval_time: 4m30s, exp_samples: [{labels: '{}', value: 4}]}
+      - {expr: *availability, eval_time: 6m30s, exp_samples: [{labels: '{}', value: 2}]}
+      - {expr: *availability, eval_time: 8m30s, exp_samples: [{labels: '{}', value: 2}]}
+      - {expr: *availability, eval_time: 12m30s, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *availability, eval_time: 14m30s, exp_samples: [{labels: '{}', value: -2}]}
+      - {expr: *availability, eval_time: 16m30s, exp_samples: [{labels: '{}', value: -4}]}
+
+  - name: Starts at 0s, 60s and 119s, new successes at 240s belong to round three
+    interval: 1s
+    input_series:
+      - {series: *us, values: '_x119 0 _x119 0 1'}
+      - {series: *eu, values: '0 _x119 0 _x119 1'}
+      - {series: *ap, values: '_x60 0 _x119 1 _x119 1'}
+    promql_expr_test:
+      - {expr: *availability, eval_time: 2m29s, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *availability, eval_time: 2m30s, exp_samples: [{labels: '{}', value: 3}]}
+      - {expr: *availability, eval_time: 4m29s, exp_samples: [{labels: '{}', value: 3}]}
+      - {expr: *availability, eval_time: 4m30s, exp_samples: [{labels: '{}', value: 5}]}
+      - {expr: *availability, eval_time: 5m37s, exp_samples: [{labels: '{}', value: 5}]}
+      - {expr: *availability, eval_time: 6m30s, exp_samples: [{labels: '{}', value: -1}]}
+
+  - name: Duplicate and conflicting outcomes from one probe cannot complete either majority
+    interval: 1m
+    input_series:
+      - {series: *us, values: '0 0 1 0 1 1 0 1'}
+      - {series: *eu, values: '0 _ 0 _ 1 _ 1'}
+    promql_expr_test:
+      - {expr: *availability, eval_time: 4m30s, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *availability, eval_time: 8m30s, exp_samples: [{labels: '{}', value: 0}]}
+
+  - name: Conflicting series for one probe leave the other two votes intact
+    interval: 2m
+    input_series:
+      - {series: *us, values: '0x3'}
+      - series: &us_copy 'probe_success{job="waffy-home",instance="https://waffy.dev/",config_version="1",probe="North Virginia",replica="b"}'
+        values: '0 0 1 1'
+      - {series: *eu, values: '0x3'}
+      - {series: *ap, values: '_ _ 0 0'}
+    promql_expr_test:
+      - {expr: *availability, eval_time: 4m30s, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *availability, eval_time: 8m30s, exp_samples: [{labels: '{}', value: 4}]}
+
+  - name: Ignore other jobs, targets, probes and configurations, including at startup
+    interval: 2m
+    input_series:
+      - {series: *us, values: '0 0 _ 1x4'}
+      - {series: *eu, values: '_x3 1x4'}
+      - {series: *us_time, values: '_x3 2x4'}
+      - {series: *eu_time, values: '_x3 2x4'}
+      - series: 'probe_success{job="other",instance="https://waffy.dev/",config_version="1",probe="Singapore"}'
+        values: '0x7'
+      - series: 'probe_success{job="waffy-home",instance="https://waffy.dev/projects",config_version="1",probe="Frankfurt"}'
+        values: '0x7'
+      - series: 'probe_success{job="waffy-home",instance="https://waffy.dev/",config_version="1",probe="London"}'
+        values: '0x7'
+      - series: 'probe_success{job="waffy-home",instance="https://waffy.dev/",config_version="0",probe="Frankfurt"}'
+        values: '0 0 1x5'
+      - series: 'probe_duration_seconds{job="waffy-home",instance="https://waffy.dev/",config_version="0",probe="Frankfurt"}'
+        values: '8x7'
+    promql_expr_test:
+      - {expr: *availability, eval_time: 4m30s, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *latency, eval_time: 14m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 16m30s, exp_samples: [{labels: '{}', value: 2}]}
+
+  - name: Exactly 2 seconds, above by 1 ms on average, then exactly 2 again
+    interval: 2m
+    input_series:
+      - {series: *us, values: '1x10'}
+      - {series: *eu, values: '1x10'}
+      - {series: *us_time, values: '2x4 2.01 2x4'}
+      - {series: *eu_time, values: '2x10'}
+    promql_expr_test:
+      - {expr: *latency, eval_time: 10m30s, exp_samples: [{labels: '{}', value: 2}]}
+      - {expr: *latency, eval_time: 12m30s, exp_samples: [{labels: '{}', value: 2.001}]}
+      - {expr: *latency, eval_time: 20m30s, exp_samples: [{labels: '{}', value: 2.001}]}
+      - {expr: *latency, eval_time: 22m30s, exp_samples: [{labels: '{}', value: 2}]}
+
+  - name: Six successes total 12s, failures can be slow or have no duration
+    interval: 2m
+    input_series:
+      - {series: *us, values: '1x4'}
+      - {series: *eu, values: '0x3 1'}
+      - {series: *ap, values: '0x4'}
+      - {series: *us_time, values: '1x4'}
+      - {series: *eu_time, values: '10x3 7'}
+    promql_expr_test:
+      - {expr: *availability, eval_time: 8m30s, exp_samples: [{labels: '{}', value: 4}]}
+      - {expr: *latency, eval_time: 10m30s, exp_samples: [{labels: '{}', value: 2}]}
+
+  - name: Expiring slow samples cannot clear an incident with only one fresh success
+    interval: 2m
+    input_series:
+      - {series: *us, values: '1x6'}
+      - {series: *eu, values: '1x4 0 1'}
+      - {series: *us_time, values: '8 1x5'}
+      - {series: *eu_time, values: '8 1x5'}
+    promql_expr_test:
+      - {expr: *latency, eval_time: 10m30s, exp_samples: [{labels: '{}', value: 2.4}]}
+      - {expr: *latency, eval_time: 12m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 14m30s, exp_samples: [{labels: '{}', value: 1}]}
+
+  - name: Missing round and stale markers require five covered rounds again
+    interval: 2m
+    input_series:
+      - {series: *us, values: '1x4 stale 1x4'}
+      - {series: *eu, values: '1x4 _ 1x4'}
+      - {series: *us_time, values: '3x4 stale 1x4'}
+      - {series: *eu_time, values: '3x4 _ 1x4'}
+    promql_expr_test:
+      - {expr: *latency, eval_time: 10m30s, exp_samples: [{labels: '{}', value: 3}]}
+      - {expr: *latency, eval_time: 12m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 14m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 20m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 22m30s, exp_samples: [{labels: '{}', value: 1}]}
+
+  - name: Pair asynchronous probes by exact timestamp, hold on mismatched or absent duration
+    interval: 1m
+    input_series:
+      - {series: *us, values: '1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1'}
+      - {series: *eu, values: '_ 1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1'}
+      - {series: *ap, values: '1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1'}
+      - {series: *us_time, values: '1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1'}
+      - {series: *eu_time, values: '_ 4 _ 4 _ 4 _ 4 _ 4 4 _ _ _'}
+      - {series: *ap_time, values: '4 _ 4 _ 4 _ 4 _ 4 _ 4 _ 4'}
+    promql_expr_test:
+      - {expr: *latency, eval_time: 10m30s, exp_samples: [{labels: '{}', value: 3}]}
+      - {expr: *latency, eval_time: 12m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 14m30s, exp_samples: []}
+      - {expr: *availability, eval_time: 14m30s, exp_samples: [{labels: '{}', value: -6}]}
+
+  - name: Extra outcome or duration series invalidate their windows
+    interval: 2m
+    input_series:
+      - {series: *us, values: '1x6'}
+      - {series: *eu, values: '1x6'}
+      - {series: *ap, values: '1x6'}
+      - {series: *us_time, values: '1x6'}
+      - {series: *eu_time, values: '1x6'}
+      - {series: *ap_time, values: '1x6'}
+      - {series: *us_copy, values: '0'}
+      - series: 'probe_duration_seconds{job="waffy-home",instance="https://waffy.dev/",config_version="1",probe="Frankfurt",replica="b"}'
+        values: '_ 9'
+    promql_expr_test:
+      - {expr: *latency, eval_time: 10m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 12m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 14m30s, exp_samples: [{labels: '{}', value: 1}]}
+
+  - name: No successes, zero measurements and no data are distinct
+    interval: 2m
+    input_series:
+      - {series: *us, values: '0x4 1'}
+      - {series: *eu, values: '0x4 1'}
+      - {series: *ap, values: '0x4 1'}
+      - {series: *us_time, values: '10x4 0'}
+      - {series: *eu_time, values: '10x4 0'}
+      - {series: *ap_time, values: '10x4 0'}
+    promql_expr_test:
+      - {expr: *availability, eval_time: 10m30s, exp_samples: [{labels: '{}', value: 6}]}
+      - {expr: *latency, eval_time: 10m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 12m30s, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: *latency, eval_time: 24m30s, exp_samples: []}
+      - {expr: *availability, eval_time: 24m30s, exp_samples: [{labels: '{}', value: 0}]}
+
+  - name: Hold on orphaned duration, orphaned success and invalid data with two other healthy probes
+    interval: 2m
+    input_series:
+      - {series: *us, values: '1x29'}
+      - {series: *eu, values: '1x29'}
+      - {series: *us_time, values: '1x29'}
+      - {series: *eu_time, values: '1x29'}
+      - {series: *ap, values: '1x3 _ 1x4 1x4 1x4 1x3 2 1x4'}
+      - {series: *ap_time, values: '1x4 1x3 _ 1x3 -1 1x3 NaN 1x4 1x4'}
+    promql_expr_test:
+      - {expr: *latency, eval_time: 10m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 20m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 30m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 40m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 50m30s, exp_samples: []}
+      - {expr: *latency, eval_time: 60m30s, exp_samples: [{labels: '{}', value: 1}]}
